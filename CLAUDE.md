@@ -30,7 +30,13 @@ for the note index and `docs/agent/status.md` for where things stand.
   `tests/test_wash_examples.py`, the same rule in `tests/reference.py`, and the
   doc row in `docs/tax-rules.md`.
 - Use polars for tabular data. Prefer fast tools where they help.
-- Run subagents one at a time unless the owner asks for parallel work.
+- Every component goes through the five passes and meets its budget:
+  `docs/engineering.md`. No optimization without a measurement.
+- Front end follows `docs/ui.md`: human references, real numbers, nothing
+  from its not-allowed list. The owner signs off the design brief first.
+- Multi-session work follows `docs/agent/workstreams.md`: edit only your
+  stream's paths, build against the contracts, pull requests into `main`.
+  Two stream sessions at a time unless the owner changes it.
 - Claims of novelty or data coverage must be checked, not assumed. Mark
   unverified items "to verify" in the docs.
 

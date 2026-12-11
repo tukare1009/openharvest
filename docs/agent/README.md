@@ -5,6 +5,8 @@ One topic per note. Edit in place when facts change.
 - [status.md](status.md): what is built, what is next, open questions
 - [collector.md](collector.md): where the nightly collector runs, how to check and move it
 - [decisions.md](decisions.md): choices already made and why, so they are not reopened
+- [workstreams.md](workstreams.md): streams, file ownership, merging and concurrency for multi-session work
 
 Reader-facing docs live one level up: [design](../design.md),
-[data](../data.md), [plan](../plan.md), [tax rules](../tax-rules.md).
+[data](../data.md), [plan](../plan.md), [engineering standard](../engineering.md),
+[front end](../ui.md), [tax rules](../tax-rules.md).

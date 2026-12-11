@@ -67,6 +67,10 @@ write-up claims novelty.
                                 study       one command per chart; methods write-up
 ```
 
+On top of `study` sit a read-and-compute API and two front ends, a static
+study site and a local workbench, described in [ui.md](ui.md). The quality bar
+and budgets for every box are in [engineering.md](engineering.md).
+
 `synthetic` stands in for everything under `data/`, so the ledger, optimizer
 and backtester can be developed and tested in CI with no downloads.
 

@@ -15,16 +15,23 @@ Updated 2026-12-11.
 
 ## Next
 
-1. Build the security master keyed by CIK, with a ticker-history table
-   (see the spike findings in `docs/data.md`).
-2. Decide how to backfill prices within the free tier's symbol cap (top-500
-   members first), and find a second price source for reconciliation.
-3. Check the tax citations in `docs/tax-rules.md` against primary sources.
+The plan was expanded on 2026-12-11 into milestones M0-M10 with gates
+(`docs/plan.md`), an engineering standard with budgets (`docs/engineering.md`),
+a front-end standard (`docs/ui.md`) and a multi-session operating note
+(`workstreams.md`). Nothing in M0 has been started.
+
+1. M0, lead session alone: contracts (`schemas.py`, `docs/contracts.md`),
+   seam protocols with synthetic implementations, synthetic factor market,
+   benchmark harness and ledger baselines, CI hardening, pull-request flow.
+2. Wave 1: data (M1), engine (M2) and the UI design brief.
 
 ## Open questions for the owner
 
 - Backup location for `data/collected/` (see `collector.md`).
-- Whether to pay for a price plan to snapshot whole-market prices nightly.
+- Whether to pay for a price plan for a month or two. The free tier's symbol
+  cap is unverified and is the main schedule risk.
+- How many sessions to run at once (default two).
+- Sign-off on the UI design brief once it exists.
 - GitHub remote: private at github.com/tukare1009/openharvest (created 2026-12-11).
   Stays private until the owner confirms the policy check. Going public shows
   the full commit history and dates.
