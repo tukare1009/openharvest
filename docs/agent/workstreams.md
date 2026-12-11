@@ -57,13 +57,21 @@ has one writer.
 
 ## Concurrency
 
-- Default: two stream sessions at a time, plus the lead. The owner can raise
-  or lower this; it trades speed against usage.
-- Review sessions run one at a time.
-- Two sessions never write the same file. If a task needs files from two
-  streams, the lead splits it or does it between waves.
+- One agent at a time plus the lead (owner, 2026-12-11). That means one
+  stream session or one review session, never both, and no parallel
+  subagents inside a session. Only the owner changes this.
+- The lead waits for the running session to finish before starting the next.
+- If a task needs files from two streams, the lead splits it or does it
+  between streams.
 - Long downloads and study runs go in the background of the session that owns
   them, never in a second session.
+
+## Starting from a fresh session
+
+A new session opened on this folder is the lead. It reads `CLAUDE.md`,
+`status.md` and this note, then picks up the first item under "Next" in
+`status.md`. Everything it needs is in the repo; nothing depends on an earlier
+conversation. Keys are in the git-ignored `.env` and must not be printed.
 
 ## Briefing a stream
 

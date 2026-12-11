@@ -30,7 +30,7 @@ a front-end standard (`docs/ui.md`) and a multi-session operating note
 - Backup location for `data/collected/` (see `collector.md`).
 - Whether to pay for a price plan for a month or two. The free tier's symbol
   cap is unverified and is the main schedule risk.
-- How many sessions to run at once (default two).
+- Settled 2026-12-11: one agent at a time plus the lead.
 - Sign-off on the UI design brief once it exists.
 - GitHub remote: private at github.com/tukare1009/openharvest (created 2026-12-11).
   Stays private until the owner confirms the policy check. Going public shows

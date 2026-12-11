@@ -36,7 +36,7 @@ for the note index and `docs/agent/status.md` for where things stand.
   from its not-allowed list. The owner signs off the design brief first.
 - Multi-session work follows `docs/agent/workstreams.md`: edit only your
   stream's paths, build against the contracts, pull requests into `main`.
-  Two stream sessions at a time unless the owner changes it.
+  One agent at a time plus the lead; only the owner changes that.
 - Claims of novelty or data coverage must be checked, not assumed. Mark
   unverified items "to verify" in the docs.
 

@@ -46,9 +46,10 @@ do not. Work does not move past a gate on a promise to fix something later.
 | M9 | Hardening and release | 2 days | all | |
 | M10 | Optional: MCP server | 1 day | M6 | |
 
-About 24 agent-days. With two sessions at a time that is roughly two calendar
-weeks of work, not counting the price backfill, which may be limited by the
-price source rather than by effort (see "Owner decisions").
+About 24 agent-days. One stream session works at a time alongside the lead,
+so the milestones run in sequence and that is also roughly the elapsed working
+time. It does not count the price backfill, which may be limited by the price
+source rather than by effort (see "Owner decisions").
 
 ### M0: Foundations and contracts
 
@@ -221,17 +222,22 @@ write-up traces to a run manifest.
 Streams and their file ownership are in
 [agent/workstreams.md](agent/workstreams.md).
 
-| Wave | Runs together | Unblocks |
+One stream session runs at a time. Within a wave the streams do not depend on
+each other, so they run in the order listed and the order can change if one is
+blocked.
+
+| Wave | Streams, in order | Unblocks |
 |---|---|---|
 | 0 | Lead: M0 | everything |
-| 1 | Data (M1) · Engine (M2) · UI design brief and system | M3, M5 |
-| 2 | Risk (M4, synthetic first) · Optimizer (M5) · Index (M3, when M1 lands) | M6 |
-| 3 | Backtester (M6) · API and workbench screens on fixtures (M7) | M8 |
-| 4 | Study (M8) · workbench on live results (M7) | M9 |
-| 5 | Hardening (M9), reviews one at a time | release |
+| 1 | Engine (M2), then Data (M1), then UI design brief and system | M3, M5 |
+| 2 | Optimizer (M5), then Risk (M4, synthetic first), then Index (M3, when M1 lands) | M6 |
+| 3 | Backtester (M6), then API and workbench screens on fixtures (M7) | M8 |
+| 4 | Study (M8), then workbench on live results (M7) | M9 |
+| 5 | Hardening (M9) | release |
 
 Real data arrives part-way through. Streams that need it start on the
-synthetic market and switch over; none of them waits.
+synthetic market and switch over; none of them waits. Price downloads run in
+the background while another stream works.
 
 ## Owner decisions
 
@@ -241,7 +247,7 @@ owner's.
 | Decision | Default until told otherwise | Why it matters |
 |---|---|---|
 | Pay for a price-data plan for a month or two | Stay on the free tier; backfill index members first | The free tier's symbol cap (to verify) is the main schedule risk; a paid month could turn a wait of months into days |
-| How many sessions run at once | Two | More is faster and uses the usage allowance faster |
+| How many sessions run at once | One stream session plus the lead (owner, 2026-12-11) | More is faster and uses the usage allowance faster |
 | Backup location for collected data | None yet | Nightly snapshots cannot be re-created |
 | Employer policy check | Not confirmed; repo stays private | Gates going public |
 | UI design brief | Needs sign-off before screens are built | Rework is expensive after that |
