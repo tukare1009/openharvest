@@ -30,13 +30,13 @@ These wait until the backtester needs them, except the citation check.
 
 ## Phase 2: first steps
 
-1. **Feasibility spike** (answers the *to verify* items in [data.md](data.md)):
-   pick 30 companies that delisted between 2010 and 2024, mixed between
-   mergers and failures, and check for each whether EDGAR still has its facts
-   and whether each price source still has its history. Write the hit rates
-   into `docs/data.md`.
-2. Start the forward collector, even in rough form, so it begins accumulating.
-3. Build the security master, then prices, then fundamentals.
+1. **Feasibility spike: done** for EDGAR, Yahoo, Stooq and Tiingo's ticker
+   list. Results are in [data.md](data.md). Still open: what a Tiingo key
+   actually returns, and a second price source.
+2. **Forward collector: started** with the sources that need no key. Still
+   open: nightly scheduling, daily prices, EDGAR filings.
+3. Build the security master keyed by CIK with a ticker-history table, then
+   prices, then fundamentals.
 
 Storage is Parquet read with polars.
 
