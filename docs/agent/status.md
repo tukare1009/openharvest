@@ -21,10 +21,10 @@ Updated 2026-12-11.
 
 - Tiingo API key: needed for phase 2. Goes in `.env`.
 - Where the nightly collector should run (it must be an always-on machine).
-- GitHub remote: none yet. `gh` auth for the owner's account was invalid on
-  2026-12-11 and needs `gh auth login` first. Private only until cleared.
+- GitHub remote: private at github.com/tukare1009/openharvest (created 2026-12-11).
+  Stays private until the owner confirms the policy check. Going public shows
+  the full commit history and dates.
 
 ## Not verified
 
-- The CI workflow in `.github/workflows/ci.yml` has never run (no remote).
 - Prior-art search used web search only; GitHub's API was timing out.
