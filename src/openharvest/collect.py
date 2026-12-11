@@ -14,8 +14,11 @@ Layout under the root (default ``data/collected``, which is git-ignored)::
     manifest.jsonl          one line per attempt, successful or not
 
 A file that already exists is never overwritten, so running twice in a day is
-harmless. Only sources that need no key are here so far; daily prices are
-added once a price source and key are chosen (see docs/data.md).
+harmless. The day is the calendar date in New York, where the markets are.
+Every run also appends to ``collect.log``, so it can run with no console.
+
+Only lists of securities are collected so far. Daily prices for the whole
+market need a source that allows it (see docs/data.md).
 """
 
 from __future__ import annotations
@@ -24,11 +27,16 @@ import argparse
 import hashlib
 import json
 import sys
+import traceback
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+from ._env import load_env, require
 
 USER_AGENT = "openharvest-collector/0.1"
 DEFAULT_ROOT = Path("data") / "collected"
@@ -65,11 +73,28 @@ SOURCES = [
         "supported_tickers.zip",
         min_bytes=100_000,
     ),
+    # The SEC's current map of company number (CIK) to ticker and exchange. It only
+    # lists live companies, so yesterday's copy is the record of what has since left.
+    Source(
+        "sec_tickers",
+        "https://www.sec.gov/files/company_tickers_exchange.json",
+        "company_tickers_exchange.json",
+        min_bytes=100_000,
+    ),
 ]
 
 
+def market_day() -> date:
+    """Today's date in New York."""
+    return datetime.now(ZoneInfo("America/New_York")).date()
+
+
 def http_get(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    agent = USER_AGENT
+    if urlparse(url).hostname == "www.sec.gov":
+        # The SEC's main site refuses clients that do not declare a contact.
+        agent = require("OPENHARVEST_SEC_UA")
+    request = urllib.request.Request(url, headers={"User-Agent": agent})
     with urllib.request.urlopen(request, timeout=120) as response:
         return response.read()
 
@@ -160,13 +185,26 @@ def main(argv: list[str] | None = None) -> int:
         problems = verify(args.root)
         print("\n".join(problems) if problems else "all stored files match the manifest")
         return 1 if problems else 0
-    records = snapshot(args.root, datetime.now(UTC).date())
-    for record in records:
-        detail = f"{record['bytes']:,} bytes" if record["ok"] else record["error"]
-        print(f"{'ok  ' if record['ok'] else 'FAIL'} {record['source']:<16} {detail}")
-    if not records:
-        print("nothing to do: today's files are already stored")
-    return 0 if all(r["ok"] for r in records) else 1
+    load_env()
+    args.root.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    try:
+        records = snapshot(args.root, market_day())
+        for record in records:
+            detail = f"{record['bytes']:,} bytes" if record["ok"] else record["error"]
+            lines.append(f"{'ok  ' if record['ok'] else 'FAIL'} {record['source']:<16} {detail}")
+        if not records:
+            lines.append("nothing to do: today's files are already stored")
+        code = 0 if all(r["ok"] for r in records) else 1
+    except Exception:  # noqa: BLE001 - a scheduled run has no console to show a crash
+        lines.append("CRASH " + " | ".join(traceback.format_exc().splitlines()))
+        code = 2
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
+    with open(args.root / "collect.log", "a", encoding="utf-8", newline="\n") as handle:
+        handle.writelines(f"{stamp} {line}\n" for line in lines)
+    if sys.stdout is not None:  # pythonw has no stdout
+        print("\n".join(lines))
+    return code
 
 
 if __name__ == "__main__":

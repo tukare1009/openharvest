@@ -17,10 +17,10 @@ ran on 2026-12-11; its results are in the section below the table.
 | SEC EDGAR Form 25 and Form 15 filings | Delisting and deregistration dates | Same | **Tested.** 33 of 34 show a Form 25 or 15 in their filing list. Dates not yet parsed |
 | SEC EDGAR 10-K/10-Q cover pages, 2001-2009 | Shares outstanding before XBRL, by text extraction | Same | Stretch goal; needed only to extend history before 2010 |
 | SEC Financial Statement Data Sets | Cross-check of the XBRL facts | Same | Quarterly files from 2009 |
-| Tiingo end-of-day API | Primary daily prices, splits, dividends | Free tier with the user's own key; redistribution needs a separate licence, so no Tiingo data is committed or published | **Partly tested.** The public ticker list shows history up to the exit for 30 of 34. Actual prices and request caps need a key: *to verify* |
+| Tiingo end-of-day API | Primary daily prices, splits, dividends | Free tier with the user's own key; redistribution needs a separate licence, so no Tiingo data is committed or published | **Tested.** Real daily prices, splits and dividends for dead companies, see below. Free-tier caps (reported as 500 symbols a month) are *to verify* against the account page |
 | Stooq bulk daily files | Second price source for reconciliation | Free download; redistribution terms unclear | **Dropped for automation.** Downloads now sit behind a browser check, which the project will not work around |
 | Yahoo Finance (via `yfinance`) | Third price source, cross-checks only | Personal-use terms; never redistributed | **Tested.** No prices for 32 of 34 dead tickers; the 2 hits are other securities reusing the ticker. Cross-check of live stocks only |
-| Nasdaq Trader symbol directories | Daily snapshot of every listed symbol, going forward | Public files | **Collecting** since 2026-12-11 |
+| Nasdaq Trader symbol directories | Daily snapshot of every listed symbol, going forward | Public files | **Collecting** nightly since 2026-12-11 |
 | Ken French data library | Benchmark factor returns for validating the risk model | Free for research with attribution | |
 | FRED | Risk-free rate | Free with attribution; series-level terms vary | |
 | Wikipedia S&P 500 change history | Rough cross-check of large-cap membership | CC BY-SA | Cross-check only; the index here is self-built |
@@ -68,6 +68,34 @@ What this changes:
 - The sample is 34 hand-picked large companies. It shows what kinds of gap
   exist, not their rate across the whole universe; phase 3 counts that.
 
+### Tiingo with a key
+
+`scripts/tiingo_check.py` asked for daily prices from 2005 for seven dead
+companies and one live one.
+
+| Ticker asked | Company | Result |
+|---|---|---|
+| CELG | Celgene, merged 2019 | 3,749 days to 2019-11-22 |
+| TWTR | Twitter, bought 2022 | 2,260 days to 2022-10-28 |
+| SHLDQ | Sears, bankrupt 2018 | 4,489 days to 2022-10-31, down to cents |
+| BBBYQ | Bed Bath & Beyond, bankrupt 2023 | 4,718 days to 2023-09-29, down to cents |
+| RSH | RadioShack, bankrupt 2015 | 2,538 days to 2015-02-02, down to cents |
+| SIVBQ | SVB Financial, failed 2023 | 5,204 days, still quoted, under a cent |
+| AAPL | Apple, live | 5,520 days, 3 splits, 58 dividends |
+| EMC | EMC, merged 2016 | **Wrong company:** 898 days from 2023, a newer security using the ticker |
+
+- Failures are priced all the way down, which is what a harvesting study needs.
+- Each row has raw and adjusted prices, a split factor and a cash dividend, so
+  total returns can be rebuilt and checked rather than trusted.
+- **A reused ticker returns only its newest owner.** EMC's history is listed in
+  the ticker file but the API serves the later security. Whether the older one
+  can be reached another way is *to verify*; if not, reused tickers are a
+  counted gap.
+- The API sends no limit headers. The free tier is reported to allow about 500
+  distinct symbols a month, which would make a full backfill take several
+  months. That fits a project happy to collect slowly, but it rules out
+  snapshotting the whole market every night on the free tier.
+
 ## The survivorship problem
 
 A backtest that only knows today's stocks overstates returns and understates
@@ -98,15 +126,17 @@ collected from today onward has none. A small nightly job will snapshot:
 
 - the full listed-symbol directories (running),
 - the price vendor's ticker list with first and last price dates (running),
+- the SEC's map of company number to ticker and exchange (running),
 - end-of-day prices and corporate actions for every US common stock (needs a
   price source and key),
-- the newest EDGAR facts and delisting filings (needs a declared contact for
-  the SEC's main site).
+- nothing from EDGAR's filings themselves: the SEC keeps those permanently, so
+  they are fetched when needed, not snapshotted.
 
 Each snapshot is stored as written and never revised, which makes the
 collected history truly point-in-time. `python -m openharvest.collect` takes the
 snapshot and `--verify` checks every stored file against its recorded hash.
-The first snapshot was taken on 2026-12-11; it is not yet scheduled. Within a few months
+It has run nightly on the owner's PC since 2026-12-11
+(see [agent/collector.md](agent/collector.md)). Within a few months
 it supports a live out-of-sample track of the strategy next to the backtest.
 
 ## History depth

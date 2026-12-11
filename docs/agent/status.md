@@ -10,34 +10,33 @@ Updated 2026-12-11.
   conventions), `synthetic.py`, `examples/naive_harvest.py`.
 - Phase 2 so far: `scripts/feasibility_spike.py` (results in `docs/data.md`)
   and `collect.py`, the forward collector, with keyless sources only. First
-  snapshot taken 2026-12-11 into `data/collected/`. 47 tests pass.
+  snapshot taken 2026-12-11 into `data/collected/`; scheduled nightly on the
+  owner's PC. `scripts/tiingo_check.py` confirmed dead-company prices. 47 tests pass.
 
 ## Next
 
-1. Get a Tiingo key and test what it really returns for the dead companies in
-   the spike (prices, splits, dividends, request caps).
-2. Schedule the collector nightly once the owner says which machine.
-3. Build the security master keyed by CIK, with a ticker-history table
+1. Build the security master keyed by CIK, with a ticker-history table
    (see the spike findings in `docs/data.md`).
-4. Check the tax citations in `docs/tax-rules.md` against primary sources.
+2. Decide how to backfill prices within the free tier's symbol cap (top-500
+   members first), and find a second price source for reconciliation.
+3. Check the tax citations in `docs/tax-rules.md` against primary sources.
 
 ## Open questions for the owner
 
-- Tiingo API key: needed for phase 2. Goes in `.env`.
-- Where the nightly collector should run (it must be an always-on machine).
-  The snapshots in `data/collected/` are irreplaceable once they build up, so
-  that folder needs a backup too.
-- A contact string for the SEC User-Agent, needed for bulk files on
-  www.sec.gov. Do not send the owner's email without asking him.
+- Backup location for `data/collected/` (see `collector.md`).
+- Whether to pay for a price plan to snapshot whole-market prices nightly.
 - GitHub remote: private at github.com/tukare1009/openharvest (created 2026-12-11).
   Stays private until the owner confirms the policy check. Going public shows
   the full commit history and dates.
 
 ## Gotchas
 
+- `.env` holds `TIINGO_API_KEY` and `OPENHARVEST_SEC_UA` (the owner approved
+  that contact for SEC requests only). Never print or commit either.
+- Shell-passed text turns a backslash-n into a real newline. Edit source files
+  with the editor, not with inline shell patches.
 - `www.sec.gov` rejects clients with no declared contact; `data.sec.gov` does not.
 - Stooq is behind a browser check. Do not try to get around it.
-- Multi-line text edits through `sed` break on Windows; use the editor.
 
 ## Not verified
 
