@@ -25,11 +25,11 @@ from openharvest import Ledger, Method, summarize
 
 ledger = Ledger()
 ledger.buy("ACME", date(2024, 1, 2), 100, 10)
-ledger.sell("ACME", date(2024, 3, 1), 100, 7.5, method=Method.HIFO)   # $250 loss
-ledger.buy("ACME", date(2024, 3, 15), 100, 8)                         # within 30 days
+ledger.sell("ACME", date(2024, 3, 1), 100, 7.5, method=Method.HIFO)  # $250 loss
+ledger.buy("ACME", date(2024, 3, 15), 100, 8)  # within 30 days
 
-summarize(ledger.realizations).disallowed    # Fraction(250, 1): a wash sale
-ledger.basis("ACME")                         # Fraction(1050, 1): loss moved into basis
+summarize(ledger.realizations).disallowed  # Fraction(250, 1): a wash sale
+ledger.basis("ACME")  # Fraction(1050, 1): loss moved into basis
 ```
 
 ## Docs
