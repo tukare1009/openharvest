@@ -66,8 +66,17 @@ ledger's arithmetic, which the plan says not to touch without a new reason.
 **Any new ledger event must call `_touch(symbol)` for every symbol whose lots
 it changes** (or leave `_rewritten` alone only if it purely appends, as `buy`
 does). `tests/test_export_incremental.py` compares the export with a
-from-scratch one after every event of random streams and will catch a missing
-stamp, provided the new event is added to its generator.
+from-scratch one on random streams, exporting after about one event in four
+(for three universes), so the cache is usually several events behind. It
+catches a missing stamp only if the new event is in its generator, and a
+symbol that an event empties and a later event refills between two exports
+deserves a directed test like the merger and rename ones there. An earlier
+version exported after every event; a wrong `grown` test and missing stamps
+in `stock_merger` and `rename` survived it.
+
+**Every event resolves its identity keys (`self._identical(...)`) before
+`_accept`**, and passes them to `_close` and `_receive`, so a mapping that
+raises refuses the event with nothing changed. Keep to that in new events.
 
 ## Decisions made here
 
@@ -77,8 +86,15 @@ stamp, provided the new event is added to its generator.
   basis per share or holding period, and merging those would average basis,
   which is not allowed for stock. The run's cost is the 167,000 sale records
   (19 per sale), not the open lots. Not built.
-- **Shares received in a merger or spin-off are never replacement shares**
-  (`Lot.wash_eligible`, exported in `LotBook.wash_eligible`).
+- **Shares received in a merger or spin-off are never used as replacement
+  shares** (`Lot.wash_eligible`, exported in `LotBook.wash_eligible`). For a
+  merger with cash this is a simplification marked "to verify" in
+  `docs/tax-rules.md`: a lot whose whole gain was recognized may count as
+  acquired.
+- **A split restates a pending loss sale only inside its 30-day window**, so
+  the record does not depend on when the pending list was last tidied.
+- **The default ledger pickles** (the default identity is a module function).
+  The export's derived arrays are not part of the ledger and are rebuilt.
 - **Gains with no sale are realizations with zero basis** (`Kind.RETURN_OF_CAPITAL`,
   `Kind.BOOT`). Their `qty` is the shares the cash was paid on; use
   `kind.closes_shares` before adding up shares sold.
@@ -102,19 +118,30 @@ a wash match in another symbol of an identity group was not checked by the
 export test, and the property comparing a ledger with and without the wash
 rule compared runs that had accepted different events.
 
+Review round, 2026-12-19: an independent review found five wrong changes the
+tests above let through. Each is now caught, checked with three or more
+hypothesis seeds and an empty example database: a wrong `grown` test in the
+export and a missing `_touch` in `stock_merger` and in `rename`
+(`test_export_incremental.py`; the `rename` one by its directed test only),
+`rename` leaving pending losses behind (the differential test, 12 seeds of
+12), and a merger's stock value without the ratio (differential test and the
+fractional-ratio worked example). The differential test reports how often
+each hard case occurs: `uv run pytest tests/test_differential.py
+--hypothesis-show-statistics`; each was in 2.5% to 8% of the 1,500 general
+examples when measured, and a second test starts every example with a loss
+sale followed by one event.
+
 ## Known gaps
 
 - Nothing here was reviewed by a tax professional. Rows marked "to verify" in
   `tax-rules.md` are open.
-- `Income`, `Kind` are not exported from `openharvest/__init__.py` (lead's
-  file); import them from `openharvest.lots`.
 - The `realization` contract has no `kind` column, and there is no contract
   table for dividend income. `lot_snapshot` has no `wash_eligible`.
 - The per-share reference takes whole shares and whole-number ratios, so
   fractional ratios and cash in lieu are covered by worked examples and the
   conservation properties, not by the differential test.
-- A ledger built with the default identity function cannot be pickled (it
-  holds a lambda). `copy.deepcopy` works. M6 checkpoints will need a decision.
+- A ledger given its own `identical` pickles only if that callable does (a
+  module function or a bound method of a picklable object, not a lambda).
 - `synthetic.py` does not generate corporate actions yet; the pipeline in
   `smoke.py` never calls the new events.
 - Cash in lieu exists for stock mergers only, not for spin-offs or splits.
