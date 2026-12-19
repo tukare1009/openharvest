@@ -16,7 +16,7 @@ Updated 2026-12-18.
 
 ## Next
 
-M0 is built on branch `m0-foundations` (2026-12-18): data contracts
+M0 is merged (2026-12-18), and an independent review's findings are fixed: data contracts
 (`schemas.py`, generated `docs/contracts.md`), seam types (`interfaces.py`),
 lot export and trade booking (`lotbook.py`), the true factor structure on the
 synthetic market, an end-to-end synthetic run (`smoke.py`), the benchmark

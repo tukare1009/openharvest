@@ -44,6 +44,8 @@ class ThresholdOptimizer:
         prices: Floats,
         cash: float,
     ) -> TradeList:
+        if risk.symbols != book.symbols or target.shape != prices.shape:
+            raise ValueError("risk, target and prices must be aligned to the lot book")
         gain = book.unrealized(prices)
         clean = book.recent_purchases[book.stock] == 0
         sell = (gain < -self.threshold * book.basis) & clean
@@ -94,12 +96,19 @@ def run(
     optimizer = ThresholdOptimizer(threshold)
     ledger = Ledger()
     cash = Fraction(start_cash)
+    # Each step is checked against the trade list alone, in floats: the shares
+    # the ledger holds afterwards and the cash it moved must be what the list
+    # says, to within the millionth of a share that buys are rounded down by.
+    expected: np.ndarray | None = None
     predicted = 0.0
     te: list[float] = []
     steps = 0
     for day in range(0, n_days, step):
         prices = market.prices[day]
         book = export_lots(ledger, market.symbols, market.dates[day])
+        held = book.position()
+        if expected is not None and not np.allclose(held, expected, rtol=1e-9, atol=2e-6):
+            raise AssertionError(f"shares are not conserved before {market.dates[day]}")
         trades = optimizer.propose(
             book=book,
             risk=market.risk(day),
@@ -107,14 +116,18 @@ def run(
             prices=prices,
             cash=float(cash),
         )
-        cash += apply_trades(ledger, book, trades, prices)
+        change = apply_trades(ledger, book, trades, prices, cash=cash)
+        cash += change
+        sold = np.bincount(book.stock, weights=trades.sells, minlength=n_stocks)
+        expected = held + trades.buys - sold
+        listed = float((sold - trades.buys) @ prices)
+        if abs(float(change) - listed) > 2e-6 * float(prices.sum()) + 1e-9 * abs(listed):
+            raise AssertionError(f"cash is not conserved on {market.dates[day]}")
+        if cash < 0:
+            raise AssertionError(f"cash went negative on {market.dates[day]}")
         predicted += trades.predicted_tax
         te.append(trades.predicted_te)
         steps += 1
-        if cash < 0:
-            raise AssertionError(f"cash went negative on {market.dates[day]}")
-        if cash != start_cash - ledger.cost_paid + ledger.proceeds_received:
-            raise AssertionError("cash is not conserved")
 
     reals = ledger.realizations
     rates = optimizer.rates
@@ -123,12 +136,12 @@ def run(
     )
     last = market.prices[-1]
     final = export_lots(ledger, market.symbols, market.dates[-1])
-    held = float(final.position() @ last)
+    stock_value = float(final.position() @ last)
     index_value = float(market.weights(0) @ (last / market.prices[0])) * start_cash
     return SmokeResult(
         ledger=ledger,
         cash=cash,
-        value=float(cash) + held,
+        value=float(cash) + stock_value,
         index_value=index_value,
         steps=steps,
         events=len(reals) + final.n_lots,

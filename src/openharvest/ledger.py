@@ -48,6 +48,7 @@ class Ledger:
         self._group: dict[str, list[str]] = {}
         self._next_id = 1
         self._clock: date | None = None
+        self.version = 0  # goes up by one with every accepted event
         self.cost_paid = ZERO
         self.proceeds_received = ZERO
 
@@ -65,6 +66,7 @@ class Ledger:
             raise LedgerError("buy needs a positive quantity and non-negative price and fees")
         self._check_date(on)
         self._clock = on
+        self.version += 1
 
         origin = self._new_id()
         lot: Lot | None = Lot(origin, symbol, q, q * p + f, on, on, origin)
@@ -131,6 +133,7 @@ class Ledger:
                 raise LedgerError("picks must add up to the quantity sold")
 
         self._clock = on
+        self.version += 1
         self.proceeds_received += net
         out: list[Realization] = []
         for lot_id, take in chosen:
@@ -186,6 +189,7 @@ class Ledger:
             raise LedgerError("split ratio must be positive")
         self._check_date(on)
         self._clock = on
+        self.version += 1
         for lot in self._lots.get(symbol, []):
             lot.qty *= r
         for real in self._pending.get(self._identical(symbol), []):

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from enum import StrEnum
 from fractions import Fraction
 from typing import Protocol
 
@@ -37,7 +38,8 @@ class MarketData(Protocol):
 
     @property
     def prices(self) -> Floats:
-        """Shape (days, stocks). USD per share."""
+        """Shape (days, stocks). USD per share; NaN where the stock did not trade
+        (before it listed, after it delisted)."""
         ...
 
     def weights(self, day: int) -> Floats:
@@ -50,31 +52,39 @@ class FactorRisk:
     """A covariance forecast in factor form: ``X F X' + diag(d)``.
 
     Variances are annualized. The dense stock-by-stock matrix is never formed
-    in a hot path; use :meth:`variance` and :meth:`tracking_error`.
+    in a hot path; use :meth:`variance` and :meth:`tracking_error`. ``symbols``
+    names the stock behind each row, so a consumer can check it is aligned.
     """
 
     as_of: date
+    symbols: tuple[str, ...]
     factors: tuple[str, ...]
     exposures: Floats  # X, shape (stocks, factors)
     factor_cov: Floats  # F, shape (factors, factors)
     specific_var: Floats  # d, shape (stocks,)
 
     def __post_init__(self) -> None:
+        arrays = (self.exposures, self.factor_cov, self.specific_var)
+        if any(a.dtype != np.float64 for a in arrays):
+            raise ValueError("risk arrays must be float64")
+        if self.exposures.ndim != 2:
+            raise ValueError("exposures must have shape (stocks, factors)")
         n, k = self.exposures.shape
         if self.factor_cov.shape != (k, k) or len(self.factors) != k:
             raise ValueError("factor_cov and factors must match the exposure columns")
-        if self.specific_var.shape != (n,):
-            raise ValueError("specific_var must have one entry per stock")
-        if not (
-            np.isfinite(self.exposures).all()
-            and np.isfinite(self.factor_cov).all()
-            and np.isfinite(self.specific_var).all()
-        ):
+        if self.specific_var.shape != (n,) or len(self.symbols) != n:
+            raise ValueError("specific_var and symbols must have one entry per stock")
+        if len(set(self.factors)) != k or len(set(self.symbols)) != n:
+            raise ValueError("factor names and symbols must be unique")
+        if not all(np.isfinite(a).all() for a in arrays):
             raise ValueError("risk inputs must be finite")
         if (self.specific_var < 0).any():
             raise ValueError("specific variances must not be negative")
         if not np.allclose(self.factor_cov, self.factor_cov.T, rtol=1e-10, atol=1e-14):
             raise ValueError("factor_cov must be symmetric")
+        eig = np.linalg.eigvalsh(self.factor_cov)
+        if eig[0] < -1e-10 * max(eig[-1], 1e-300):
+            raise ValueError("factor_cov must be positive semi-definite")
 
     @property
     def n_stocks(self) -> int:
@@ -87,6 +97,8 @@ class FactorRisk:
 
     def tracking_error(self, w: Floats, benchmark: Floats) -> float:
         """Annualized forecast tracking error of ``w`` against ``benchmark``."""
+        # The inputs are checked positive semi-definite, so a negative variance
+        # here can only be rounding in the last bits.
         return float(np.sqrt(max(self.variance(w - benchmark), 0.0)))
 
     def dense(self) -> Floats:
@@ -111,6 +123,7 @@ class LotBook:
     """
 
     on: date
+    ledger_version: int  # the ledger's event count when this was exported
     symbols: tuple[str, ...]
     lot_id: Ints
     stock: Ints
@@ -118,9 +131,16 @@ class LotBook:
     basis: Floats  # adjusted basis of each lot, USD
     long_term: Bools  # a sale today would be long-term
     days_to_long_term: Ints  # 0 when already long-term
+    age_days: Ints  # days since the lot was bought
+    origin: Ints  # id of the purchase the lot came from
+    is_replacement: Bools  # the lot has already replaced shares sold at a loss
     exact_shares: tuple[Fraction, ...]  # the ledger's exact quantity per lot
     buy_blocked: Bools  # per stock: a purchase today would create a wash sale
-    recent_purchases: Floats  # per stock: shares bought in the last 30 days
+    # Per stock: open shares bought in the last 30 days that could replace shares
+    # sold at a loss today. It counts every such lot, including the one being
+    # sold; shares from the same purchase as the lot sold never count against it
+    # (compare ``origin`` and ``age_days`` per lot to exclude them).
+    recent_purchases: Floats
 
     @property
     def n_lots(self) -> int:
@@ -137,6 +157,15 @@ class LotBook:
         return out
 
 
+class SolveStatus(StrEnum):
+    """How a trade list was produced. Anything but ``OK`` is counted and reported."""
+
+    OK = "ok"  # the intended method solved the intended problem
+    RELAXED = "relaxed"  # solved after loosening settings or constraints
+    FALLBACK = "fallback"  # produced by a simpler method
+    HOLD = "hold"  # no solution; the list is empty on purpose
+
+
 @dataclass(frozen=True)
 class TradeList:
     """What an optimizer proposes for one day."""
@@ -146,11 +175,17 @@ class TradeList:
     sells: Floats  # shares to sell per lot of the LotBook it was built from
     predicted_tax: float  # USD; negative when net losses are realized
     predicted_te: float  # annualized forecast tracking error after the trades
-    status: str = "ok"
+    status: SolveStatus = SolveStatus.OK
 
     def __post_init__(self) -> None:
+        if not (np.isfinite(self.buys).all() and np.isfinite(self.sells).all()):
+            raise ValueError("buys and sells must be finite")
         if (self.buys < 0).any() or (self.sells < 0).any():
             raise ValueError("buys and sells are share counts and must not be negative")
+        if not (np.isfinite(self.predicted_tax) and np.isfinite(self.predicted_te)):
+            raise ValueError("predictions must be finite")
+        if self.status is SolveStatus.HOLD and (self.buys.any() or self.sells.any()):
+            raise ValueError("a hold must not trade")
 
 
 class Optimizer(Protocol):
@@ -163,5 +198,9 @@ class Optimizer(Protocol):
         prices: Floats,
         cash: float,
     ) -> TradeList:
-        """Trades for the day of ``book``. ``target`` is index weights per stock."""
+        """Trades for the day of ``book``. ``target`` is index weights per stock.
+
+        ``risk``, ``target`` and ``prices`` are aligned to ``book.symbols``. An
+        implementation takes its cost model and tax rates at construction.
+        """
         ...
