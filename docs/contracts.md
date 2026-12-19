@@ -15,7 +15,13 @@ code when it is written and when it is read.
   derived from prices and corporate actions, never stored as truth.
 - Returns are simple returns. Weights are fractions that sum to one.
 - Variances are annualized with 252 trading days.
-- Rows are sorted by the key unless a sort order is given.
+- A row dated `t` holds only what was public by the close of `t`.
+- Rows are sorted by the key unless a sort order is given. Key and sort
+  columns are never null.
+- Numbers are finite. Bounds and the extra checks listed under a table are
+  enforced with the types.
+- Names (`model`, `factor`, `source`, `concept`) are strings here and
+  dictionary-encoded on disk. Hot paths use arrays, not these long tables.
 - The ledger identifies a security by the string form of its `sid`.
 
 ## security
@@ -26,20 +32,25 @@ Key: `sid`.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `sid` | int32 | no | Security id. Never reused. |
-| `cik` | int64 | no | SEC company id of the issuer. |
+| `sid` | int32 | no | Security id. Never reused. At least 0. |
+| `cik` | int64 | no | SEC company id of the issuer. At least 0. |
 | `share_class` | string | yes | Share class label; null when there is one. |
 | `name` | string | no | Issuer name as last reported. |
 | `security_type` | string | no | Kind of security. One of: `common`, `adr`, `etf`, `preferred`, `unit`, `warrant`, `other`. |
-| `sic` | int32 | yes | SEC industry code. |
+| `sic` | int32 | yes | SEC industry code. At least 0. |
 | `exchange` | string | yes | Last primary listing exchange. |
 | `listed` | date | yes | First trading day known. |
 | `delisted` | date | yes | Last trading day; null while listed. |
 | `delist_reason` | string | yes | Why it stopped trading. One of: `acquired`, `bankrupt`, `liquidated`, `voluntary`, `other`. |
 
+Also checked:
+
+- delisted is not before listed.
+- delist_reason is given only with a delisting date.
+
 ## ticker_history
 
-Which security a ticker meant on each date. Ranges for one ticker never overlap.
+Which security a ticker meant on each date.
 
 Key: `ticker`, `start`.
 
@@ -48,7 +59,13 @@ Key: `ticker`, `start`.
 | `ticker` | string | no | Ticker symbol, upper case. |
 | `start` | date | no | First day the ticker meant this security. |
 | `end` | date | yes | Last day, inclusive; null while current. |
-| `sid` | int32 | no | Security id. |
+| `sid` | int32 | no | Security id. At least 0. |
+
+Also checked:
+
+- end is not before start.
+- ticker is upper case.
+- a ticker never means two securities on one day.
 
 ## price_daily
 
@@ -58,14 +75,20 @@ Key: `sid`, `date`, `source`.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `sid` | int32 | no | Security id. |
+| `sid` | int32 | no | Security id. At least 0. |
 | `date` | date | no | Trading day. |
 | `source` | string | no | Where the row came from. |
-| `open` | float64 | yes | USD per share, unadjusted. |
-| `high` | float64 | yes | USD per share, unadjusted. |
-| `low` | float64 | yes | USD per share, unadjusted. |
-| `close` | float64 | no | USD per share, unadjusted. |
-| `volume` | float64 | yes | Shares traded. |
+| `open` | float64 | yes | USD per share, unadjusted. Above 0. |
+| `high` | float64 | yes | USD per share, unadjusted. Above 0. |
+| `low` | float64 | yes | USD per share, unadjusted. Above 0. |
+| `close` | float64 | no | USD per share, unadjusted. Above 0. |
+| `volume` | float64 | yes | Shares traded. At least 0. |
+
+Also checked:
+
+- high is not below low.
+- close is not above high.
+- close is not below low.
 
 ## corporate_action
 
@@ -76,31 +99,49 @@ Sorted by: `sid`, `ex_date`, `action_id`.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `action_id` | int64 | no | Id of the action. |
-| `sid` | int32 | no | Security the action applies to. |
+| `action_id` | int64 | no | Id of the action. At least 0. |
+| `sid` | int32 | no | Security the action applies to. At least 0. |
 | `ex_date` | date | no | First day the price reflects the action. |
+| `pay_date` | date | yes | Day cash or shares arrive, when known. |
 | `kind` | string | no | Type of action. One of: `split`, `cash_dividend`, `stock_dividend`, `return_of_capital`, `merger_cash`, `merger_stock`, `spin_off`, `ticker_change`, `delisting`. |
-| `ratio` | float64 | yes | New shares per old share, where it applies. |
-| `cash` | float64 | yes | USD per old share, where it applies. |
-| `other_sid` | int32 | yes | Security received, for mergers and spin-offs. |
+| `ratio` | float64 | yes | New shares per old share (of `other_sid` for mergers and spin-offs). Above 0. |
+| `cash` | float64 | yes | USD per old share, where it applies. At least 0. |
+| `other_sid` | int32 | yes | Security received, for mergers and spin-offs. At least 0. |
+| `basis_fraction` | float64 | yes | Share of the old basis that moves to `other_sid` in a spin-off. At least 0. |
 | `source` | string | no | Where the row came from. |
+
+Also checked:
+
+- basis_fraction is at most one.
+- pay_date is not before ex_date minus 60 days.
+- a split or stock dividend has a ratio.
+- a cash distribution has a cash amount.
+- a stock merger or spin-off names the security received and a ratio.
 
 ## fundamental_pit
 
-Reported facts, each dated by when it became public. A restatement is a later row, never an overwrite.
+Reported facts, each dated by when it became public. A restatement is a later row, never an overwrite. The period is the fact's own: a quarterly report gives a three-month and a year-to-date value as two rows.
 
-Key: `sid`, `concept`, `period_end`, `fiscal_period`, `available`.
+Key: `sid`, `concept`, `period_start`, `period_end`, `accepted`, `accession`.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
-| `sid` | int32 | no | Security id. |
+| `sid` | int32 | no | Security id. At least 0. |
 | `concept` | string | no | Reporting concept, e.g. Revenues. |
-| `period_end` | date | no | End of the fiscal period the value describes. |
-| `fiscal_period` | string | no | FY, Q1, Q2, Q3 or Q4. |
-| `available` | date | no | First day the value was public. |
+| `period_start` | date | no | First day of the period; equal to period_end for a balance. |
+| `period_end` | date | no | Last day of the period the value describes. |
+| `accepted` | timestamp (UTC) | no | When the SEC accepted the filing. |
+| `accession` | string | no | Filing the value came from. |
+| `available` | date | no | First trading day on which the value was public before the close: the acceptance day in New York, or the next trading day if accepted after 16:00. |
 | `value` | float64 | no | Reported value. |
 | `unit` | string | no | Unit as reported, e.g. USD, shares. |
-| `accession` | string | no | Filing the value came from. |
+| `form` | string | no | Form type of the filing, e.g. 10-K, 10-Q. |
+
+Also checked:
+
+- period_start is not after period_end.
+- a value is not public before its period ends.
+- available is not before the acceptance day.
 
 ## index_membership
 
@@ -112,21 +153,25 @@ Key: `index`, `effective`, `sid`.
 |---|---|---|---|
 | `index` | string | no | Index name. |
 | `effective` | date | no | First day the membership applies. |
-| `sid` | int32 | no | Security id. |
-| `weight` | float64 | no | Fraction of the index; sums to one per rebuild. |
-| `shares` | float64 | no | Shares outstanding used for the weight. |
+| `sid` | int32 | no | Security id. At least 0. |
+| `weight` | float64 | no | Fraction of the index. Above 0. |
+| `shares` | float64 | no | Shares outstanding used for the weight. Above 0. |
+
+Also checked:
+
+- weights sum to one at each rebuild.
 
 ## exposure
 
-Factor exposures by security and date.
+Factor exposures by security and date. This long form is for storage and exchange; computation uses arrays.
 
 Key: `model`, `date`, `sid`, `factor`.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `model` | string | no | Risk model name. |
-| `date` | date | no | Date the exposure is known and applies. |
-| `sid` | int32 | no | Security id. |
+| `date` | date | no | Day whose close the exposure is known at. |
+| `sid` | int32 | no | Security id. At least 0. |
 | `factor` | string | no | Factor name. |
 | `value` | float64 | no | Exposure; style factors are standardized. |
 
@@ -141,6 +186,7 @@ Key: `model`, `date`, `factor`.
 | `model` | string | no | Risk model name. |
 | `date` | date | no | Last day of the return period. |
 | `factor` | string | no | Factor name. |
+| `horizon_days` | int32 | no | Trading days in the return period. Above 0. |
 | `value` | float64 | no | Simple return over the period. |
 
 ## factor_cov
@@ -152,10 +198,15 @@ Key: `model`, `date`, `factor_i`, `factor_j`.
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `model` | string | no | Risk model name. |
-| `date` | date | no | Date the forecast was made. |
+| `date` | date | no | Day whose close the forecast was made at. |
 | `factor_i` | string | no | Factor name. |
 | `factor_j` | string | no | Factor name. |
 | `value` | float64 | no | Annualized covariance. |
+
+Also checked:
+
+- a variance is not negative.
+- both triangles are present and equal.
 
 ## specific_risk
 
@@ -166,9 +217,9 @@ Key: `model`, `date`, `sid`.
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `model` | string | no | Risk model name. |
-| `date` | date | no | Date the forecast was made. |
-| `sid` | int32 | no | Security id. |
-| `variance` | float64 | no | Annualized variance. |
+| `date` | date | no | Day whose close the forecast was made at. |
+| `sid` | int32 | no | Security id. At least 0. |
+| `variance` | float64 | no | Annualized variance. At least 0. |
 
 ## run
 
@@ -186,28 +237,39 @@ Key: `run_id`.
 | `git_sha` | string | no | Code version. |
 | `params` | string | no | Parameters as JSON. |
 | `inputs_hash` | string | no | Hash of every input file. |
-| `warnings` | int32 | no | Warnings logged. |
-| `fallbacks` | int32 | no | Times a fallback path was taken. |
+| `warnings` | int32 | no | Warnings logged. At least 0. |
+| `fallbacks` | int32 | no | Times a fallback path was taken. At least 0. |
+
+Also checked:
+
+- finished is not before started.
+- a run is running exactly while it has no end time.
 
 ## trade
 
 Trades a run made. A buy has no lot; a sale names the lot it sold from.
 
-Key: `run_id`, `date`, `sid`, `lot_id`.
+Key: `run_id`, `trade_id`.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `run_id` | string | no | Id of the run. |
+| `trade_id` | int64 | no | Id of the trade within the run, in booking order. At least 0. |
 | `date` | date | no | Trade date. |
-| `sid` | int32 | no | Security id. |
-| `lot_id` | int64 | yes | Lot sold from; null for a buy. |
+| `sid` | int32 | no | Security id. At least 0. |
+| `lot_id` | int64 | yes | Lot sold from; null for a buy. At least 0. |
 | `shares` | float64 | no | Positive for a buy, negative for a sale. |
-| `price` | float64 | no | USD per share. |
-| `cost` | float64 | no | Trading cost in USD. |
+| `price` | float64 | no | USD per share. Above 0. |
+| `cost` | float64 | no | Trading cost in USD. At least 0. |
+
+Also checked:
+
+- shares are not zero.
+- a buy has no lot and a sale has one.
 
 ## lot_snapshot
 
-Open tax lots of a run at the close of a day.
+Open tax lots of a run at the close of a day, for reporting. Amounts are rounded to floats; a run is resumed from its own exact checkpoint, not from here.
 
 Key: `run_id`, `date`, `lot_id`.
 
@@ -215,31 +277,47 @@ Key: `run_id`, `date`, `lot_id`.
 |---|---|---|---|
 | `run_id` | string | no | Id of the run. |
 | `date` | date | no | Snapshot day. |
-| `lot_id` | int64 | no | Lot id. |
-| `sid` | int32 | no | Security id. |
-| `shares` | float64 | no | Open shares. |
-| `basis` | float64 | no | Adjusted basis of the open shares, USD. |
+| `lot_id` | int64 | no | Lot id. At least 0. |
+| `sid` | int32 | no | Security id. At least 0. |
+| `origin` | int64 | no | Id of the purchase the lot came from. At least 0. |
+| `shares` | float64 | no | Open shares. Above 0. |
+| `basis` | float64 | no | Adjusted basis of the open shares, USD. At least 0. |
 | `acquired` | date | no | Purchase date. |
 | `holding_start` | date | no | Date the holding period counts from. |
-| `wash_adj` | float64 | no | Wash-sale loss included in the basis, USD. |
+| `wash_adj` | float64 | no | Wash-sale loss included in the basis, USD. At least 0. |
+| `is_replacement` | bool | no | The lot has already replaced shares sold at a loss. |
+
+Also checked:
+
+- acquired is not after the snapshot.
+- holding_start is not after acquired.
 
 ## realization
 
-Realized sales of a run, one row per lot and sale.
+Realized sales of a run, one row per lot and sale. A loss can still be disallowed for 30 days after the sale; `final` says whether that window had closed when the row was written.
 
 Key: `run_id`, `realization_id`.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `run_id` | string | no | Id of the run. |
-| `realization_id` | int64 | no | Id of the sale piece. |
-| `sid` | int32 | no | Security id. |
-| `lot_id` | int64 | no | Lot sold from. |
+| `realization_id` | int64 | no | Id of the sale piece. At least 0. |
+| `sid` | int32 | no | Security id. At least 0. |
+| `lot_id` | int64 | no | Lot sold from. At least 0. |
+| `origin` | int64 | no | Id of the purchase the lot came from. At least 0. |
 | `sold` | date | no | Sale date. |
-| `shares` | float64 | no | Shares sold. |
-| `proceeds` | float64 | no | USD received, net of fees. |
-| `basis` | float64 | no | Adjusted basis of the shares sold, USD. |
+| `shares` | float64 | no | Shares sold. Above 0. |
+| `proceeds` | float64 | no | USD received, net of fees. At least 0. |
+| `basis` | float64 | no | Adjusted basis of the shares sold, USD. At least 0. |
 | `acquired` | date | no | Purchase date. |
 | `holding_start` | date | no | Date the holding period counts from. |
 | `long_term` | bool | no | Held more than one year. |
-| `disallowed` | float64 | no | Loss disallowed as a wash sale, USD. |
+| `wash_shares` | float64 | no | Shares whose loss was disallowed. At least 0. |
+| `disallowed` | float64 | no | Loss disallowed as a wash sale, USD. At least 0. |
+| `final` | bool | no | The wash-sale window had closed when this row was written. |
+
+Also checked:
+
+- acquired is not after sold.
+- wash_shares is at most shares.
+- only a loss can be disallowed, and no more than the loss.

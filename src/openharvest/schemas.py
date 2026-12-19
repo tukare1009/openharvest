@@ -14,10 +14,13 @@ Conventions used by every table:
   derived from prices and corporate actions, never stored as truth.
 - Returns are simple returns. Weights are fractions that sum to one.
 - Variances are annualized with 252 trading days.
+- A row dated ``t`` holds only what was public by the close of ``t``.
+- Key and sort columns are never null.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import polars as pl
@@ -29,11 +32,31 @@ class ContractError(ValueError):
 
 @dataclass(frozen=True)
 class Column:
+    """One column. ``min`` is a lower bound; ``positive`` makes it exclusive."""
+
     name: str
     dtype: pl.DataType
     doc: str
     nullable: bool = False
     allowed: tuple[str, ...] | None = None
+    min: float | None = None
+    positive: bool = False
+
+
+@dataclass(frozen=True)
+class Rule:
+    """Something every row must satisfy. A null result counts as satisfied."""
+
+    doc: str
+    holds: pl.Expr
+
+
+@dataclass(frozen=True)
+class FrameRule:
+    """Something the table as a whole must satisfy. ``broken`` returns bad rows."""
+
+    doc: str
+    broken: Callable[[pl.DataFrame], pl.DataFrame]
 
 
 @dataclass(frozen=True)
@@ -43,6 +66,8 @@ class Table:
     columns: tuple[Column, ...]
     key: tuple[str, ...]
     sort: tuple[str, ...] = ()
+    rules: tuple[Rule, ...] = ()
+    frame_rules: tuple[FrameRule, ...] = ()
 
     @property
     def order(self) -> tuple[str, ...]:
@@ -55,12 +80,33 @@ class Table:
         return pl.DataFrame(schema=self.schema())
 
     def conform(self, df: pl.DataFrame) -> pl.DataFrame:
-        """Select, cast and sort ``df`` into contract form, then validate it."""
+        """Select, cast and sort ``df`` into contract form, then validate it.
+
+        Only casts that lose nothing are allowed: a float that is not a whole
+        number will not become an integer, and a timestamp with no time zone
+        will not be assumed to be UTC.
+        """
         missing = [c.name for c in self.columns if c.name not in df.columns]
         if missing:
             raise ContractError(f"{self.name}: missing columns {missing}")
-        out = df.select([pl.col(c.name).cast(c.dtype, strict=True) for c in self.columns])
-        return self.validate(out.sort(self.order, nulls_last=True))
+        exprs: list[pl.Expr | pl.Series] = []
+        for c in self.columns:
+            src = df.schema[c.name]
+            if src == c.dtype:
+                exprs.append(pl.col(c.name))
+                continue
+            if isinstance(c.dtype, pl.Datetime) and not (
+                isinstance(src, pl.Datetime) and src.time_zone is not None
+            ):
+                raise ContractError(f"{self.name}.{c.name}: needs a time zone, got {src}")
+            try:
+                cast = df.get_column(c.name).cast(c.dtype, strict=True)
+            except pl.exceptions.PolarsError as err:
+                raise ContractError(f"{self.name}.{c.name}: cannot cast {src}: {err}") from err
+            if src.is_numeric() and not cast.cast(src).eq_missing(df.get_column(c.name)).all():
+                raise ContractError(f"{self.name}.{c.name}: casting {src} would change values")
+            exprs.append(cast.alias(c.name))
+        return self.validate(df.select(exprs).sort(self.order))
 
     def validate(self, df: pl.DataFrame) -> pl.DataFrame:
         """Return ``df`` unchanged if it meets the contract, else raise."""
@@ -77,19 +123,44 @@ class Table:
             s = df.get_column(c.name)
             if not c.nullable and s.null_count():
                 raise ContractError(f"{self.name}.{c.name}: {s.null_count()} nulls")
-            if c.dtype.is_float() and not s.drop_nulls().is_finite().all():
+            if c.dtype.is_float() and not s.is_finite().all():
                 raise ContractError(f"{self.name}.{c.name}: non-finite values")
             if c.allowed is not None:
-                bad = s.drop_nulls().unique().filter(~s.drop_nulls().unique().is_in(c.allowed))
+                seen = s.drop_nulls().unique()
+                bad = seen.filter(~seen.is_in(c.allowed))
                 if len(bad):
                     raise ContractError(f"{self.name}.{c.name}: values {bad.to_list()[:5]}")
-        keys = df.select(self.key)
-        if keys.is_duplicated().any():
-            raise ContractError(f"{self.name}: duplicate key {self.key}")
-        order = list(self.order)
-        if not df.select(order).equals(df.select(order).sort(order, nulls_last=True)):
-            raise ContractError(f"{self.name}: not sorted by {self.order}")
+            if c.min is not None:
+                low = s.min()
+                if low is not None and (low < c.min or (c.positive and low == c.min)):  # type: ignore[operator]
+                    raise ContractError(f"{self.name}.{c.name}: value {low!r} below its bound")
+        for rule in self.rules:
+            if not df.select(rule.holds.fill_null(True).all()).item():
+                raise ContractError(f"{self.name}: broken rule: {rule.doc}")
+        self._check_order(df)
+        for frame_rule in self.frame_rules:
+            bad_rows = frame_rule.broken(df)
+            if len(bad_rows):
+                raise ContractError(
+                    f"{self.name}: broken rule: {frame_rule.doc} ({bad_rows.head(3).rows()})"
+                )
         return df
+
+    def _check_order(self, df: pl.DataFrame) -> None:
+        """Sorted and unique in one pass: each row's sort tuple exceeds the last."""
+        order = self.order
+        rising = pl.lit(False)
+        tied = pl.lit(True)
+        for name in order:
+            prev = pl.col(name).shift(1)
+            rising = rising | (tied & (pl.col(name) > prev))
+            tied = tied & (pl.col(name) == prev)
+        flags = df.select(rising.slice(1).all().alias("rising"), tied.slice(1).any().alias("tied"))
+        if not flags["rising"].item():
+            what = "duplicate key" if flags["tied"].item() else "not sorted by"
+            raise ContractError(f"{self.name}: {what} {order}")
+        if not set(self.key) >= set(order) and df.select(self.key).is_duplicated().any():
+            raise ContractError(f"{self.name}: duplicate key {self.key}")
 
 
 SID = pl.Int32()
@@ -116,16 +187,42 @@ ACTION_KINDS = (
 )
 RUN_STATUS = ("running", "done", "failed")
 
+C = pl.col
+
+
+def _ticker_overlaps(df: pl.DataFrame) -> pl.DataFrame:
+    nxt = df.with_columns(C("start").shift(-1).over("ticker").alias("next_start"))
+    return nxt.filter(
+        C("next_start").is_not_null() & (C("end").is_null() | (C("end") >= C("next_start")))
+    ).select("ticker", "start")
+
+
+def _weights_off(df: pl.DataFrame) -> pl.DataFrame:
+    total = df.group_by("index", "effective").agg(C("weight").sum().alias("total"))
+    return total.filter((C("total") - 1).abs() > 1e-9)
+
+
+def _cov_asymmetric(df: pl.DataFrame) -> pl.DataFrame:
+    mirror = df.select(
+        "model", "date", C("factor_j").alias("factor_i"), C("factor_i").alias("factor_j"), "value"
+    )
+    joined = df.join(mirror, on=["model", "date", "factor_i", "factor_j"], how="left", suffix="_m")
+    scale = pl.max_horizontal(C("value").abs(), C("value_m").abs(), pl.lit(1e-300))
+    return joined.filter(
+        C("value_m").is_null() | ((C("value") - C("value_m")).abs() > 1e-12 * scale)
+    ).select("model", "date", "factor_i", "factor_j")
+
+
 SECURITY = Table(
     "security",
     "One row per security. A company with two share classes has two rows.",
     (
-        Column("sid", SID, "Security id. Never reused."),
-        Column("cik", I64, "SEC company id of the issuer."),
+        Column("sid", SID, "Security id. Never reused.", min=0),
+        Column("cik", I64, "SEC company id of the issuer.", min=0),
         Column("share_class", STR, "Share class label; null when there is one.", nullable=True),
         Column("name", STR, "Issuer name as last reported."),
         Column("security_type", STR, "Kind of security.", allowed=SECURITY_TYPES),
-        Column("sic", I32, "SEC industry code.", nullable=True),
+        Column("sic", I32, "SEC industry code.", nullable=True, min=0),
         Column("exchange", STR, "Last primary listing exchange.", nullable=True),
         Column("listed", DATE, "First trading day known.", nullable=True),
         Column("delisted", DATE, "Last trading day; null while listed.", nullable=True),
@@ -134,68 +231,139 @@ SECURITY = Table(
         ),
     ),
     key=("sid",),
+    rules=(
+        Rule("delisted is not before listed", C("delisted") >= C("listed")),
+        Rule(
+            "delist_reason is given only with a delisting date",
+            C("delist_reason").is_null() | C("delisted").is_not_null(),
+        ),
+    ),
 )
 
 TICKER_HISTORY = Table(
     "ticker_history",
-    "Which security a ticker meant on each date. Ranges for one ticker never overlap.",
+    "Which security a ticker meant on each date.",
     (
         Column("ticker", STR, "Ticker symbol, upper case."),
         Column("start", DATE, "First day the ticker meant this security."),
         Column("end", DATE, "Last day, inclusive; null while current.", nullable=True),
-        Column("sid", SID, "Security id."),
+        Column("sid", SID, "Security id.", min=0),
     ),
     key=("ticker", "start"),
+    rules=(
+        Rule("end is not before start", C("end") >= C("start")),
+        Rule("ticker is upper case", C("ticker") == C("ticker").str.to_uppercase()),
+    ),
+    frame_rules=(FrameRule("a ticker never means two securities on one day", _ticker_overlaps),),
 )
 
 PRICE_DAILY = Table(
     "price_daily",
     "Raw daily prices. One row per security, day and source.",
     (
-        Column("sid", SID, "Security id."),
+        Column("sid", SID, "Security id.", min=0),
         Column("date", DATE, "Trading day."),
         Column("source", STR, "Where the row came from."),
-        Column("open", F64, "USD per share, unadjusted.", nullable=True),
-        Column("high", F64, "USD per share, unadjusted.", nullable=True),
-        Column("low", F64, "USD per share, unadjusted.", nullable=True),
-        Column("close", F64, "USD per share, unadjusted."),
-        Column("volume", F64, "Shares traded.", nullable=True),
+        Column("open", F64, "USD per share, unadjusted.", nullable=True, min=0, positive=True),
+        Column("high", F64, "USD per share, unadjusted.", nullable=True, min=0, positive=True),
+        Column("low", F64, "USD per share, unadjusted.", nullable=True, min=0, positive=True),
+        Column("close", F64, "USD per share, unadjusted.", min=0, positive=True),
+        Column("volume", F64, "Shares traded.", nullable=True, min=0),
     ),
     key=("sid", "date", "source"),
+    rules=(
+        Rule("high is not below low", C("high") >= C("low")),
+        Rule("close is not above high", C("close") <= C("high")),
+        Rule("close is not below low", C("close") >= C("low")),
+    ),
 )
 
 CORPORATE_ACTION = Table(
     "corporate_action",
     "Splits, distributions, mergers, spin-offs, ticker changes and delistings.",
     (
-        Column("action_id", I64, "Id of the action."),
-        Column("sid", SID, "Security the action applies to."),
+        Column("action_id", I64, "Id of the action.", min=0),
+        Column("sid", SID, "Security the action applies to.", min=0),
         Column("ex_date", DATE, "First day the price reflects the action."),
+        Column("pay_date", DATE, "Day cash or shares arrive, when known.", nullable=True),
         Column("kind", STR, "Type of action.", allowed=ACTION_KINDS),
-        Column("ratio", F64, "New shares per old share, where it applies.", nullable=True),
-        Column("cash", F64, "USD per old share, where it applies.", nullable=True),
-        Column("other_sid", SID, "Security received, for mergers and spin-offs.", nullable=True),
+        Column(
+            "ratio",
+            F64,
+            "New shares per old share (of `other_sid` for mergers and spin-offs).",
+            nullable=True,
+            min=0,
+            positive=True,
+        ),
+        Column("cash", F64, "USD per old share, where it applies.", nullable=True, min=0),
+        Column(
+            "other_sid", SID, "Security received, for mergers and spin-offs.", nullable=True, min=0
+        ),
+        Column(
+            "basis_fraction",
+            F64,
+            "Share of the old basis that moves to `other_sid` in a spin-off.",
+            nullable=True,
+            min=0,
+        ),
         Column("source", STR, "Where the row came from."),
     ),
     key=("action_id",),
     sort=("sid", "ex_date", "action_id"),
+    rules=(
+        Rule("basis_fraction is at most one", C("basis_fraction") <= 1),
+        Rule(
+            "pay_date is not before ex_date minus 60 days",
+            C("pay_date") >= C("ex_date") - pl.duration(days=60),
+        ),
+        Rule(
+            "a split or stock dividend has a ratio",
+            ~C("kind").is_in(["split", "stock_dividend"]) | C("ratio").is_not_null(),
+        ),
+        Rule(
+            "a cash distribution has a cash amount",
+            ~C("kind").is_in(["cash_dividend", "return_of_capital", "merger_cash"])
+            | C("cash").is_not_null(),
+        ),
+        Rule(
+            "a stock merger or spin-off names the security received and a ratio",
+            ~C("kind").is_in(["merger_stock", "spin_off"])
+            | (C("other_sid").is_not_null() & C("ratio").is_not_null()),
+        ),
+    ),
 )
 
 FUNDAMENTAL_PIT = Table(
     "fundamental_pit",
     "Reported facts, each dated by when it became public. A restatement is a "
-    "later row, never an overwrite.",
+    "later row, never an overwrite. The period is the fact's own: a quarterly "
+    "report gives a three-month and a year-to-date value as two rows.",
     (
-        Column("sid", SID, "Security id."),
+        Column("sid", SID, "Security id.", min=0),
         Column("concept", STR, "Reporting concept, e.g. Revenues."),
-        Column("period_end", DATE, "End of the fiscal period the value describes."),
-        Column("fiscal_period", STR, "FY, Q1, Q2, Q3 or Q4."),
-        Column("available", DATE, "First day the value was public."),
+        Column("period_start", DATE, "First day of the period; equal to period_end for a balance."),
+        Column("period_end", DATE, "Last day of the period the value describes."),
+        Column("accepted", UTC, "When the SEC accepted the filing."),
+        Column("accession", STR, "Filing the value came from."),
+        Column(
+            "available",
+            DATE,
+            "First trading day on which the value was public before the close: the "
+            "acceptance day in New York, or the next trading day if accepted after 16:00.",
+        ),
         Column("value", F64, "Reported value."),
         Column("unit", STR, "Unit as reported, e.g. USD, shares."),
-        Column("accession", STR, "Filing the value came from."),
+        Column("form", STR, "Form type of the filing, e.g. 10-K, 10-Q."),
     ),
-    key=("sid", "concept", "period_end", "fiscal_period", "available"),
+    key=("sid", "concept", "period_start", "period_end", "accepted", "accession"),
+    rules=(
+        Rule("period_start is not after period_end", C("period_start") <= C("period_end")),
+        Rule("a value is not public before its period ends", C("available") > C("period_end")),
+        Rule(
+            "available is not before the acceptance day",
+            C("available") >= C("accepted").dt.convert_time_zone("America/New_York").dt.date(),
+        ),
+    ),
 )
 
 INDEX_MEMBERSHIP = Table(
@@ -204,20 +372,22 @@ INDEX_MEMBERSHIP = Table(
     (
         Column("index", STR, "Index name."),
         Column("effective", DATE, "First day the membership applies."),
-        Column("sid", SID, "Security id."),
-        Column("weight", F64, "Fraction of the index; sums to one per rebuild."),
-        Column("shares", F64, "Shares outstanding used for the weight."),
+        Column("sid", SID, "Security id.", min=0),
+        Column("weight", F64, "Fraction of the index.", min=0, positive=True),
+        Column("shares", F64, "Shares outstanding used for the weight.", min=0, positive=True),
     ),
     key=("index", "effective", "sid"),
+    frame_rules=(FrameRule("weights sum to one at each rebuild", _weights_off),),
 )
 
 EXPOSURE = Table(
     "exposure",
-    "Factor exposures by security and date.",
+    "Factor exposures by security and date. This long form is for storage and "
+    "exchange; computation uses arrays.",
     (
         Column("model", STR, "Risk model name."),
-        Column("date", DATE, "Date the exposure is known and applies."),
-        Column("sid", SID, "Security id."),
+        Column("date", DATE, "Day whose close the exposure is known at."),
+        Column("sid", SID, "Security id.", min=0),
         Column("factor", STR, "Factor name."),
         Column("value", F64, "Exposure; style factors are standardized."),
     ),
@@ -231,6 +401,7 @@ FACTOR_RETURN = Table(
         Column("model", STR, "Risk model name."),
         Column("date", DATE, "Last day of the return period."),
         Column("factor", STR, "Factor name."),
+        Column("horizon_days", I32, "Trading days in the return period.", min=0, positive=True),
         Column("value", F64, "Simple return over the period."),
     ),
     key=("model", "date", "factor"),
@@ -241,12 +412,16 @@ FACTOR_COV = Table(
     "Factor covariance forecasts, both triangles stored.",
     (
         Column("model", STR, "Risk model name."),
-        Column("date", DATE, "Date the forecast was made."),
+        Column("date", DATE, "Day whose close the forecast was made at."),
         Column("factor_i", STR, "Factor name."),
         Column("factor_j", STR, "Factor name."),
         Column("value", F64, "Annualized covariance."),
     ),
     key=("model", "date", "factor_i", "factor_j"),
+    rules=(
+        Rule("a variance is not negative", (C("factor_i") != C("factor_j")) | (C("value") >= 0)),
+    ),
+    frame_rules=(FrameRule("both triangles are present and equal", _cov_asymmetric),),
 )
 
 SPECIFIC_RISK = Table(
@@ -254,9 +429,9 @@ SPECIFIC_RISK = Table(
     "Specific (stock-only) variance forecasts.",
     (
         Column("model", STR, "Risk model name."),
-        Column("date", DATE, "Date the forecast was made."),
-        Column("sid", SID, "Security id."),
-        Column("variance", F64, "Annualized variance."),
+        Column("date", DATE, "Day whose close the forecast was made at."),
+        Column("sid", SID, "Security id.", min=0),
+        Column("variance", F64, "Annualized variance.", min=0),
     ),
     key=("model", "date", "sid"),
 )
@@ -273,10 +448,17 @@ RUN = Table(
         Column("git_sha", STR, "Code version."),
         Column("params", STR, "Parameters as JSON."),
         Column("inputs_hash", STR, "Hash of every input file."),
-        Column("warnings", I32, "Warnings logged."),
-        Column("fallbacks", I32, "Times a fallback path was taken."),
+        Column("warnings", I32, "Warnings logged.", min=0),
+        Column("fallbacks", I32, "Times a fallback path was taken.", min=0),
     ),
     key=("run_id",),
+    rules=(
+        Rule("finished is not before started", C("finished") >= C("started")),
+        Rule(
+            "a run is running exactly while it has no end time",
+            (C("status") == "running") == C("finished").is_null(),
+        ),
+    ),
 )
 
 TRADE = Table(
@@ -284,51 +466,76 @@ TRADE = Table(
     "Trades a run made. A buy has no lot; a sale names the lot it sold from.",
     (
         Column("run_id", STR, "Id of the run."),
+        Column("trade_id", I64, "Id of the trade within the run, in booking order.", min=0),
         Column("date", DATE, "Trade date."),
-        Column("sid", SID, "Security id."),
-        Column("lot_id", I64, "Lot sold from; null for a buy.", nullable=True),
+        Column("sid", SID, "Security id.", min=0),
+        Column("lot_id", I64, "Lot sold from; null for a buy.", nullable=True, min=0),
         Column("shares", F64, "Positive for a buy, negative for a sale."),
-        Column("price", F64, "USD per share."),
-        Column("cost", F64, "Trading cost in USD."),
+        Column("price", F64, "USD per share.", min=0, positive=True),
+        Column("cost", F64, "Trading cost in USD.", min=0),
     ),
-    key=("run_id", "date", "sid", "lot_id"),
+    key=("run_id", "trade_id"),
+    rules=(
+        Rule("shares are not zero", C("shares") != 0),
+        Rule("a buy has no lot and a sale has one", (C("shares") > 0) == C("lot_id").is_null()),
+    ),
 )
 
 LOT_SNAPSHOT = Table(
     "lot_snapshot",
-    "Open tax lots of a run at the close of a day.",
+    "Open tax lots of a run at the close of a day, for reporting. Amounts are "
+    "rounded to floats; a run is resumed from its own exact checkpoint, not from here.",
     (
         Column("run_id", STR, "Id of the run."),
         Column("date", DATE, "Snapshot day."),
-        Column("lot_id", I64, "Lot id."),
-        Column("sid", SID, "Security id."),
-        Column("shares", F64, "Open shares."),
-        Column("basis", F64, "Adjusted basis of the open shares, USD."),
+        Column("lot_id", I64, "Lot id.", min=0),
+        Column("sid", SID, "Security id.", min=0),
+        Column("origin", I64, "Id of the purchase the lot came from.", min=0),
+        Column("shares", F64, "Open shares.", min=0, positive=True),
+        Column("basis", F64, "Adjusted basis of the open shares, USD.", min=0),
         Column("acquired", DATE, "Purchase date."),
         Column("holding_start", DATE, "Date the holding period counts from."),
-        Column("wash_adj", F64, "Wash-sale loss included in the basis, USD."),
+        Column("wash_adj", F64, "Wash-sale loss included in the basis, USD.", min=0),
+        Column("is_replacement", BOOL, "The lot has already replaced shares sold at a loss."),
     ),
     key=("run_id", "date", "lot_id"),
+    rules=(
+        Rule("acquired is not after the snapshot", C("acquired") <= C("date")),
+        Rule("holding_start is not after acquired", C("holding_start") <= C("acquired")),
+    ),
 )
 
 REALIZATION = Table(
     "realization",
-    "Realized sales of a run, one row per lot and sale.",
+    "Realized sales of a run, one row per lot and sale. A loss can still be "
+    "disallowed for 30 days after the sale; `final` says whether that window "
+    "had closed when the row was written.",
     (
         Column("run_id", STR, "Id of the run."),
-        Column("realization_id", I64, "Id of the sale piece."),
-        Column("sid", SID, "Security id."),
-        Column("lot_id", I64, "Lot sold from."),
+        Column("realization_id", I64, "Id of the sale piece.", min=0),
+        Column("sid", SID, "Security id.", min=0),
+        Column("lot_id", I64, "Lot sold from.", min=0),
+        Column("origin", I64, "Id of the purchase the lot came from.", min=0),
         Column("sold", DATE, "Sale date."),
-        Column("shares", F64, "Shares sold."),
-        Column("proceeds", F64, "USD received, net of fees."),
-        Column("basis", F64, "Adjusted basis of the shares sold, USD."),
+        Column("shares", F64, "Shares sold.", min=0, positive=True),
+        Column("proceeds", F64, "USD received, net of fees.", min=0),
+        Column("basis", F64, "Adjusted basis of the shares sold, USD.", min=0),
         Column("acquired", DATE, "Purchase date."),
         Column("holding_start", DATE, "Date the holding period counts from."),
         Column("long_term", BOOL, "Held more than one year."),
-        Column("disallowed", F64, "Loss disallowed as a wash sale, USD."),
+        Column("wash_shares", F64, "Shares whose loss was disallowed.", min=0),
+        Column("disallowed", F64, "Loss disallowed as a wash sale, USD.", min=0),
+        Column("final", BOOL, "The wash-sale window had closed when this row was written."),
     ),
     key=("run_id", "realization_id"),
+    rules=(
+        Rule("acquired is not after sold", C("acquired") <= C("sold")),
+        Rule("wash_shares is at most shares", C("wash_shares") <= C("shares")),
+        Rule(
+            "only a loss can be disallowed, and no more than the loss",
+            C("disallowed") <= pl.max_horizontal(C("basis") - C("proceeds"), pl.lit(0.0)) + 1e-9,
+        ),
+    ),
 )
 
 TABLES: tuple[Table, ...] = (
@@ -347,19 +554,6 @@ TABLES: tuple[Table, ...] = (
     LOT_SNAPSHOT,
     REALIZATION,
 )
-
-
-def check_ticker_ranges(df: pl.DataFrame) -> pl.DataFrame:
-    """Validate ``ticker_history`` and that no ticker means two securities at once."""
-    TICKER_HISTORY.validate(df)
-    nxt = df.with_columns(pl.col("start").shift(-1).over("ticker").alias("_next"))
-    bad = nxt.filter(
-        pl.col("_next").is_not_null()
-        & (pl.col("end").is_null() | (pl.col("end") >= pl.col("_next")))
-    )
-    if len(bad):
-        raise ContractError(f"ticker_history: overlapping ranges for {bad['ticker'].to_list()[:5]}")
-    return df
 
 
 def _type_name(dtype: pl.DataType) -> str:
@@ -386,7 +580,13 @@ def to_markdown() -> str:
         "  derived from prices and corporate actions, never stored as truth.",
         "- Returns are simple returns. Weights are fractions that sum to one.",
         "- Variances are annualized with 252 trading days.",
-        "- Rows are sorted by the key unless a sort order is given.",
+        "- A row dated `t` holds only what was public by the close of `t`.",
+        "- Rows are sorted by the key unless a sort order is given. Key and sort",
+        "  columns are never null.",
+        "- Numbers are finite. Bounds and the extra checks listed under a table are",
+        "  enforced with the types.",
+        "- Names (`model`, `factor`, `source`, `concept`) are strings here and",
+        "  dictionary-encoded on disk. Hot paths use arrays, not these long tables.",
         "- The ledger identifies a security by the string form of its `sid`.",
         "",
     ]
@@ -400,9 +600,15 @@ def to_markdown() -> str:
             doc = c.doc
             if c.allowed:
                 doc += " One of: " + ", ".join(f"`{a}`" for a in c.allowed) + "."
+            if c.min is not None:
+                doc += f" {'Above' if c.positive else 'At least'} {c.min:g}."
             null = "yes" if c.nullable else "no"
             lines.append(f"| `{c.name}` | {_type_name(c.dtype)} | {null} | {doc} |")
         lines.append("")
+        checks = [r.doc for r in t.rules] + [r.doc for r in t.frame_rules]
+        if checks:
+            lines += ["Also checked:", ""] + [f"- {doc}." for doc in checks]
+            lines.append("")
     return "\n".join(lines)
 
 

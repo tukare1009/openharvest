@@ -43,9 +43,10 @@ class SyntheticMarket:
         return out
 
     def risk(self, day: int) -> FactorRisk:
-        """The true annualized covariance of log returns, in factor form.
+        """The true annualized covariance of daily log returns, in factor form.
 
-        It does not change over time; ``day`` only dates it.
+        It does not change over time; ``day`` only dates it. The covariance of
+        simple returns differs only by terms of second order in a day's move.
         """
         n = len(self.symbols)
         x = np.zeros((n, 1 + self.n_sectors))
@@ -55,6 +56,7 @@ class SyntheticMarket:
         var[0] = self.market_vol**2
         return FactorRisk(
             as_of=self.dates[day],
+            symbols=tuple(self.symbols),
             factors=("market", *(f"sector_{i}" for i in range(self.n_sectors))),
             exposures=x,
             factor_cov=np.diag(var),
@@ -98,13 +100,19 @@ def make_market(
     returns[0] = 0.0
 
     start_price = rng.uniform(20, 200, n_stocks)
-    prices = start_price * np.exp(np.cumsum(returns - 0.5 * returns.var(axis=0), axis=0))
+    # Subtract half the true daily variance so that prices drift at ``drift``.
+    daily_var = ((beta * market_vol) ** 2 + sector_vol**2 + idio**2) * dt
+    steps = returns - 0.5 * daily_var
+    steps[0] = 0.0
+    prices = np.round(start_price * np.exp(np.cumsum(steps, axis=0)), 2)
+    if (prices <= 0).any():
+        raise ValueError("a synthetic price rounded to zero; use fewer days or lower volatility")
     cap = np.exp(rng.normal(0, 1.2, n_stocks))
     return SyntheticMarket(
         dates=business_days(start, n_days),
         symbols=[f"S{i:03d}" for i in range(n_stocks)],
         sectors=sectors,
-        prices=np.round(prices, 2),
+        prices=prices,
         shares=cap / start_price,
         beta=beta,
         stock_vol=idio,

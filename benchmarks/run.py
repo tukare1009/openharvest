@@ -11,6 +11,8 @@ single-threaded job. Peak memory is measured in a separate pass with
 
 Baselines are per machine and are not committed (``benchmarks/baseline.json``
 is git-ignored); the reference numbers are recorded in ``docs/engineering.md``.
+CI runs ``--smoke`` only: shared runners are too noisy for a timing check, so
+``--check`` is run on the reference machine before a change to a hot path merges.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from openharvest import Ledger, Method, smoke
 from openharvest.lotbook import export_lots
 from openharvest.synthetic import make_market
 
+Work = Callable[[], int]  # does the work and returns how many units it did
 BASELINE = Path(__file__).parent / "baseline.json"
 TOLERANCE = 1.25  # a scenario fails the check when it is this many times slower
 
@@ -39,60 +42,75 @@ TOLERANCE = 1.25  # a scenario fails the check when it is this many times slower
 class Scenario:
     name: str
     what: str
-    full: Callable[[], int]  # returns the number of units of work done
-    small: Callable[[], int]
+    full: Callable[[], Work]  # sets up, then returns the work to be timed
+    small: Callable[[], Work]
     unit: str
 
 
-def ledger_churn(n_events: int, n_symbols: int = 50, seed: int = 0) -> int:
+def ledger_churn(n_events: int, n_symbols: int = 50, seed: int = 0) -> Work:
     """Random buys and partial sales, dense enough to trigger wash sales often."""
-    rng = np.random.default_rng(seed)
-    ledger = Ledger()
-    symbols = [f"S{i}" for i in range(n_symbols)]
-    price = rng.uniform(20, 200, n_symbols).round(2)
-    day = date(2015, 1, 2)
-    methods = [Method.FIFO, Method.LIFO, Method.HIFO]
-    for n in range(n_events):
-        if n % 40 == 0:
-            day += timedelta(days=1)
-            price = (price * np.exp(rng.normal(0, 0.02, n_symbols))).round(2).clip(1.0)
-        i = int(rng.integers(n_symbols))
-        held = ledger.position(symbols[i])
-        if held == 0 or rng.random() < 0.55:
-            ledger.buy(symbols[i], day, int(rng.integers(1, 200)), float(price[i]))
-        else:
-            qty = max(1, int(held * float(rng.uniform(0.1, 0.9))))
-            ledger.sell(symbols[i], day, qty, float(price[i]), method=methods[n % 3])
-    return n_events
+
+    def work() -> int:
+        rng = np.random.default_rng(seed)
+        ledger = Ledger()
+        symbols = [f"S{i}" for i in range(n_symbols)]
+        price = rng.uniform(20, 200, n_symbols).round(2)
+        day = date(2015, 1, 2)
+        methods = [Method.FIFO, Method.LIFO, Method.HIFO]
+        for n in range(n_events):
+            if n % 40 == 0:
+                day += timedelta(days=1)
+                price = (price * np.exp(rng.normal(0, 0.02, n_symbols))).round(2).clip(1.0)
+            i = int(rng.integers(n_symbols))
+            held = ledger.position(symbols[i])
+            if held == 0 or rng.random() < 0.55:
+                ledger.buy(symbols[i], day, int(rng.integers(1, 200)), float(price[i]))
+            else:
+                qty = max(1, int(held * float(rng.uniform(0.1, 0.9))))
+                ledger.sell(symbols[i], day, qty, float(price[i]), method=methods[n % 3])
+        return n_events
+
+    return work
 
 
-def pipeline(n_stocks: int, n_days: int) -> int:
-    return smoke.run(n_stocks, n_days, seed=0).steps
+def pipeline(n_stocks: int, n_days: int) -> Work:
+    return lambda: smoke.run(n_stocks, n_days, seed=0).steps
 
 
-def lot_export(n_stocks: int, repeats: int) -> int:
+def lot_export(n_stocks: int, repeats: int) -> Work:
     market = make_market(n_stocks, 260, seed=0)
     ledger = Ledger()
     for day in (0, 60, 120, 180, 240):
         for i, s in enumerate(market.symbols):
             ledger.buy(s, market.dates[day], 10, float(market.prices[day, i]))
-    for _ in range(repeats):
-        export_lots(ledger, market.symbols, market.dates[-1])
-    return repeats
+
+    def work() -> int:
+        for _ in range(repeats):
+            export_lots(ledger, market.symbols, market.dates[-1])
+        return repeats
+
+    return work
 
 
-def market_build(n_stocks: int, n_days: int) -> int:
-    make_market(n_stocks, n_days, seed=0)
-    return n_days
+def market_build(n_stocks: int, n_days: int) -> Work:
+    def work() -> int:
+        make_market(n_stocks, n_days, seed=0)
+        return n_days
+
+    return work
 
 
-def risk_eval(n_stocks: int, repeats: int) -> int:
+def risk_eval(n_stocks: int, repeats: int) -> Work:
     market = make_market(n_stocks, 30, seed=0)
     risk, target = market.risk(0), market.weights(0)
     w = np.random.default_rng(0).dirichlet(np.ones(n_stocks))
-    for _ in range(repeats):
-        risk.tracking_error(w, target)
-    return repeats
+
+    def work() -> int:
+        for _ in range(repeats):
+            risk.tracking_error(w, target)
+        return repeats
+
+    return work
 
 
 SCENARIOS = (
@@ -134,7 +152,8 @@ SCENARIOS = (
 )
 
 
-def measure(fn: Callable[[], int], repeats: int) -> tuple[float, int, float]:
+def measure(setup: Callable[[], Work], repeats: int) -> tuple[float, int, float]:
+    fn = setup()
     best, units = float("inf"), 0
     for _ in range(repeats):
         start = time.perf_counter()

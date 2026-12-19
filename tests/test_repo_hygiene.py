@@ -1,4 +1,8 @@
-"""Nothing that looks like a key or a contact detail is tracked in git."""
+"""Nothing that looks like a key or a contact detail is tracked in git.
+
+This is a last line of defence: it runs on tracked files, so it catches a
+mistake before a merge, not before a push. Keys belong in ``.env`` only.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +13,13 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-TOKEN = re.compile(r"\b[0-9a-fA-F]{40}\b|\b[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\b")
+TOKEN = re.compile(
+    r"\b[0-9a-fA-F]{32,}\b"  # hex keys and hashes
+    r"|\b[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\b"  # dotted tokens
+    r"|\b(?:sk|pk|ghp|gho|ghs|github_pat|xox[abp])[-_][A-Za-z0-9_\-]{16,}"  # prefixed keys
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+)
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 ALLOWED_EMAIL_HOSTS = ("example.com", "example.org")
 SKIP_SUFFIXES = (".lock", ".png", ".jpg", ".woff2")
