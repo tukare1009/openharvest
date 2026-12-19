@@ -14,3 +14,4 @@ data/
 benchmarks/baseline.json
 .coverage
 htmlcov/
+.claude/worktrees/
