@@ -92,6 +92,83 @@ def lot_export(n_stocks: int, repeats: int) -> Work:
     return work
 
 
+def export_after_trades(n_stocks: int, lots_each: int, steps: int) -> Work:
+    """Export a large book after a typical week: a fifth of the stocks bought, a few sold."""
+    start = date(2015, 1, 2)
+    symbols = [f"S{i}" for i in range(n_stocks)]
+    ledger = Ledger()
+    for k in range(lots_each):
+        for s in symbols:
+            ledger.buy(s, start + timedelta(days=7 * k), 10, 50 + k % 7)
+    clock = [7 * lots_each]
+    export_lots(ledger, symbols, start + timedelta(days=clock[0]))  # the first export is a full one
+
+    def work() -> int:
+        rng = np.random.default_rng(0)
+        for _ in range(steps):
+            clock[0] += 7
+            day = start + timedelta(days=clock[0])
+            for i in rng.choice(n_stocks, n_stocks // 5, replace=False):
+                ledger.buy(symbols[int(i)], day, 10, 55)
+            for i in rng.choice(n_stocks, max(n_stocks // 50, 1), replace=False):
+                oldest = ledger.lots(symbols[int(i)])[0]
+                ledger.sell(symbols[int(i)], day, oldest.qty, 60, picks=[(oldest.id, oldest.qty)])
+            export_lots(ledger, symbols, day)
+        return steps
+
+    return work
+
+
+def corporate_actions(n_stocks: int, years: int, lots_each: int = 20) -> Work:
+    """Quarterly dividends on every stock, and each year a mix of every other action."""
+
+    def work() -> int:
+        rng = np.random.default_rng(0)
+        start = date(2010, 1, 4)
+        ledger = Ledger()
+        names = [f"S{i}" for i in range(n_stocks)]
+        for k in range(lots_each):
+            for s in names:
+                ledger.buy(s, start + timedelta(days=k), 10 + k, 40 + k % 9)
+        events, born = 0, 0
+        for quarter in range(4 * years):
+            day = start + timedelta(days=100 + 91 * quarter)
+            for s in names:
+                ledger.dividend(s, day, "0.37")
+            events += len(names)
+            if quarter % 4:
+                continue
+            picked = [int(i) for i in rng.choice(n_stocks, 12 * (n_stocks // 100), replace=False)]
+            for n, i in enumerate(picked):
+                s, kind = names[i], n % 6
+                born += 1
+                if kind == 0:
+                    ledger.split(s, day, 2 if n % 12 else "0.5")
+                elif kind == 1:
+                    ledger.return_of_capital(s, day, "1.25")
+                elif kind == 2:
+                    ledger.spin_off(s, day, f"C{born}", "0.25", "0.15")
+                    ledger.cash_merger(f"C{born}", day, 30)
+                elif kind == 3:
+                    other = names[picked[n - 1]]
+                    ledger.stock_merger(
+                        s, day, other, "0.731", cash="2.5", into_price=45, cash_in_lieu=45
+                    )
+                    for k in range(lots_each):  # the stock is replaced in the universe
+                        ledger.buy(s, day, 10 + k, 40 + k % 9)
+                elif kind == 4:
+                    ledger.rename(s, day, f"R{born}")
+                    names[i] = f"R{born}"
+                else:
+                    ledger.delist(s, day, "0.5")
+                    for k in range(lots_each):
+                        ledger.buy(s, day, 10 + k, 40 + k % 9)
+                events += 1
+        return events
+
+    return work
+
+
 def market_build(n_stocks: int, n_days: int) -> Work:
     def work() -> int:
         make_market(n_stocks, n_days, seed=0)
@@ -134,6 +211,20 @@ SCENARIOS = (
         lambda: lot_export(500, 20),
         lambda: lot_export(20, 2),
         "exports",
+    ),
+    Scenario(
+        "lot_export_40000_step",
+        "export 40,000 open lots on 500 stocks after 100 buys and 10 sales",
+        lambda: export_after_trades(500, 80, 20),
+        lambda: export_after_trades(20, 5, 2),
+        "exports",
+    ),
+    Scenario(
+        "corporate_actions",
+        "15 years of dividends and corporate actions on 500 stocks, 20 lots each",
+        lambda: corporate_actions(500, 15),
+        lambda: corporate_actions(100, 2, 3),
+        "events",
     ),
     Scenario(
         "market_500x3780",

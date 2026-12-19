@@ -6,6 +6,7 @@ One topic per note. Edit in place when facts change.
 - [collector.md](collector.md): where the nightly collector runs, how to check and move it
 - [decisions.md](decisions.md): choices already made and why, so they are not reopened
 - [workstreams.md](workstreams.md): streams, file ownership, merging and concurrency for multi-session work
+- [engine.md](engine.md): ledger events, incremental lot export, measured numbers, mutation checks, gaps
 
 Reader-facing docs live one level up: [design](../design.md),
 [data](../data.md), [contracts](../contracts.md), [plan](../plan.md), [engineering standard](../engineering.md),

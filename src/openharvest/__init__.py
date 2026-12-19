@@ -1,7 +1,7 @@
 """openharvest: open, reproducible tax-aware direct indexing."""
 
 from .ledger import Ledger, LedgerError
-from .lots import Lot, Realization, is_long_term
+from .lots import Income, Kind, Lot, Realization, is_long_term
 from .selection import Method, select
 from .tax import (
     RealizedSummary,
@@ -13,6 +13,8 @@ from .tax import (
 )
 
 __all__ = [
+    "Income",
+    "Kind",
     "Ledger",
     "LedgerError",
     "Lot",

@@ -134,12 +134,15 @@ class LotBook:
     age_days: Ints  # days since the lot was bought
     origin: Ints  # id of the purchase the lot came from
     is_replacement: Bools  # the lot has already replaced shares sold at a loss
+    # False for shares received in a merger or spin-off. They were not bought,
+    # so they are never the replacement shares of a wash sale, whatever their age.
+    wash_eligible: Bools
     exact_shares: tuple[Fraction, ...]  # the ledger's exact quantity per lot
     buy_blocked: Bools  # per stock: a purchase today would create a wash sale
     # Per stock: open shares bought in the last 30 days that could replace shares
     # sold at a loss today. It counts every such lot, including the one being
     # sold; shares from the same purchase as the lot sold never count against it
-    # (compare ``origin`` and ``age_days`` per lot to exclude them).
+    # (compare ``origin``, ``age_days`` and ``wash_eligible`` per lot to exclude them).
     recent_purchases: Floats
 
     @property

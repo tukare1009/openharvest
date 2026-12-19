@@ -3,53 +3,161 @@
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, timedelta
 from fractions import Fraction
+from itertools import chain
 
 import numpy as np
 
 from ._num import ZERO, Num, frac
-from .interfaces import Floats, LotBook, TradeList
+from .interfaces import Floats, Ints, LotBook, TradeList
 from .ledger import Ledger
-from .lots import one_year_after
+from .lots import Lot, one_year_after
 
 SHARE_GRID = 6  # decimal places of a share that trades are rounded to
 _GRID = 10**SHARE_GRID
 WHOLE_LOT_TOLERANCE = 1e-6  # a sale this close to a whole lot sells all of it
 
 
+# What one lot contributes to an export, kept with the exact values it was
+# derived from: (qty, basis, holding_start, is_replacement, shares as a float,
+# basis as a float, ordinal of the first long-term day).
+_Derived = tuple[Fraction, Fraction, date, bool, float, float, int]
+
+# Columns of a block's integer array.
+_ID, _LONG_FROM, _ACQUIRED, _ORIGIN, _REPLACEMENT, _ELIGIBLE = range(6)
+_COLUMNS = 6
+_DAY = timedelta(days=1)
+
+
+@dataclass(slots=True)
+class _Block:
+    """One symbol's open lots as arrays, as of ledger version ``seen``."""
+
+    seen: int
+    derived: dict[int, _Derived]  # by lot id
+    # Shape (lots, 6): id, first long-term day, acquired day, origin, replacement, eligible.
+    ints: Ints
+    floats: Floats  # shape (lots, 2): shares, basis
+    exact: tuple[Fraction, ...]
+
+
+# Derived arrays per ledger. An entry goes when its ledger does.
+_BLOCKS: weakref.WeakKeyDictionary[Ledger, dict[str, _Block]] = weakref.WeakKeyDictionary()
+
+
+def _block(seen: int, lots: Sequence[Lot], old: _Block | None, *, grown: bool) -> _Block:
+    """Build a symbol's block, converting only the lots that are new or changed.
+
+    ``grown`` says the lots ``old`` was built from are all still there,
+    unchanged, at the front of ``lots``; then only the new ones are read and
+    their rows are added to the old arrays.
+
+    Otherwise every lot is visited, but a lot's earlier conversion is reused
+    when its quantity, basis and holding start are the very objects that were
+    converted. They are immutable and the ledger replaces them on every
+    change, so a reused value cannot be stale; a closed lot's entry is simply
+    not carried over.
+    """
+    known = old.derived if old is not None else {}
+    derived: dict[int, _Derived] = {}
+    if grown and old is not None:
+        derived, lots = known, lots[len(old.exact) :]
+    ints: list[tuple[int, int, int, int, int, int]] = []
+    floats: list[tuple[float, float]] = []
+    for lot in lots:
+        d = known.get(lot.id)
+        if (
+            d is None
+            or d[0] is not lot.qty
+            or d[1] is not lot.basis
+            or d[2] is not lot.holding_start
+            or d[3] is not lot.is_replacement
+        ):
+            d = (
+                lot.qty,
+                lot.basis,
+                lot.holding_start,
+                lot.is_replacement,
+                float(lot.qty),
+                float(lot.basis),
+                one_year_after(lot.holding_start + _DAY).toordinal(),
+            )
+        derived[lot.id] = d
+        ints.append((lot.id, d[6], lot.acquired.toordinal(), lot.origin, d[3], lot.wash_eligible))
+        floats.append((d[4], d[5]))
+    int_rows = np.array(ints, dtype=np.int64).reshape(-1, _COLUMNS)
+    float_rows = np.array(floats, dtype=np.float64).reshape(-1, 2)
+    exact = tuple([lot.qty for lot in lots])
+    if grown and old is not None:
+        int_rows = np.concatenate((old.ints, int_rows))
+        float_rows = np.concatenate((old.floats, float_rows))
+        exact = old.exact + exact
+    return _Block(seen, derived, int_rows, float_rows, exact)
+
+
 def export_lots(ledger: Ledger, symbols: Sequence[str], on: date) -> LotBook:
-    """Snapshot the ledger's open lots and wash-sale restrictions as arrays."""
+    """Snapshot the ledger's open lots and wash-sale restrictions as arrays.
+
+    Lots are in the ledger's order: symbols as first bought, then acquisition
+    order. The work is proportional to what changed since the last export of
+    this ledger, not to the number of open lots. ``on`` must not be before the
+    ledger's last event: the ledger holds the present, not its history.
+    """
+    if ledger.as_of is not None and on < ledger.as_of:
+        raise ValueError(f"cannot export lots as of {on}: the ledger is at {ledger.as_of}")
     index = {s: i for i, s in enumerate(symbols)}
-    lots = [lot for lot in ledger.iter_lots() if lot.qty]
-    unknown = {lot.symbol for lot in lots} - index.keys()
+    blocks = _BLOCKS.setdefault(ledger, {})
+    current: dict[str, _Block] = {}
+    for symbol, changed, rewritten, lots in ledger.held():
+        block = blocks.get(symbol)
+        if block is None or block.seen < changed:
+            grown = block is not None and block.seen >= rewritten
+            block = _block(ledger.version, lots, block, grown=grown)
+        current[symbol] = block
+    _BLOCKS[ledger] = current
+    unknown = current.keys() - index.keys()
     if unknown:
         raise ValueError(f"ledger holds symbols outside the universe: {sorted(unknown)[:5]}")
-    held = {lot.symbol for lot in lots}
+
     blocked = np.zeros(len(symbols), dtype=np.bool_)
     recent = np.zeros(len(symbols))
     for s, i in index.items():
         blocked[i] = ledger.buy_blocked_until(s, on) is not None
-        if s in held:
+        if s in current:
             recent[i] = float(ledger.recent_purchases(s, on))
-    to_long = [
-        max((one_year_after(lot.holding_start + timedelta(days=1)) - on).days, 0) for lot in lots
-    ]
+
+    if current:
+        ints = np.concatenate([b.ints for b in current.values()])
+        floats = np.concatenate([b.floats for b in current.values()])
+        stock = np.repeat(
+            np.array([index[s] for s in current], dtype=np.int64),
+            [len(b.exact) for b in current.values()],
+        )
+    else:
+        ints = np.zeros((0, _COLUMNS), dtype=np.int64)
+        floats = np.zeros((0, 2), dtype=np.float64)
+        stock = np.zeros(0, dtype=np.int64)
+    day = on.toordinal()
+    to_long = np.maximum(ints[:, _LONG_FROM] - day, 0)
     return LotBook(
         on=on,
         ledger_version=ledger.version,
         symbols=tuple(symbols),
-        lot_id=np.array([lot.id for lot in lots], dtype=np.int64),
-        stock=np.array([index[lot.symbol] for lot in lots], dtype=np.int64),
-        shares=np.array([float(lot.qty) for lot in lots], dtype=np.float64),
-        basis=np.array([float(lot.basis) for lot in lots], dtype=np.float64),
-        long_term=np.array([d == 0 for d in to_long], dtype=np.bool_),
-        days_to_long_term=np.array(to_long, dtype=np.int64),
-        age_days=np.array([(on - lot.acquired).days for lot in lots], dtype=np.int64),
-        origin=np.array([lot.origin for lot in lots], dtype=np.int64),
-        is_replacement=np.array([lot.is_replacement for lot in lots], dtype=np.bool_),
-        exact_shares=tuple(lot.qty for lot in lots),
+        lot_id=ints[:, _ID].copy(),
+        stock=stock,
+        shares=floats[:, 0].copy(),
+        basis=floats[:, 1].copy(),
+        long_term=to_long == 0,
+        days_to_long_term=to_long,
+        age_days=day - ints[:, _ACQUIRED],
+        origin=ints[:, _ORIGIN].copy(),
+        is_replacement=ints[:, _REPLACEMENT] != 0,
+        wash_eligible=ints[:, _ELIGIBLE] != 0,
+        exact_shares=tuple(chain.from_iterable(b.exact for b in current.values())),
         buy_blocked=blocked,
         recent_purchases=recent,
     )
