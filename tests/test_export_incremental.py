@@ -71,6 +71,7 @@ def export_from_scratch(ledger: Ledger, symbols: list[str], on: date, identical)
         age_days=np.array([(on - lot.acquired).days for lot in lots], dtype=np.int64),
         origin=np.array([lot.origin for lot in lots], dtype=np.int64),
         is_replacement=np.array([lot.is_replacement for lot in lots], dtype=np.bool_),
+        wash_eligible=np.array([lot.wash_eligible for lot in lots], dtype=np.bool_),
         exact_shares=tuple(lot.qty for lot in lots),
         buy_blocked=blocked,
         recent_purchases=recent,
@@ -87,6 +88,7 @@ ARRAYS = (
     "age_days",
     "origin",
     "is_replacement",
+    "wash_eligible",
     "buy_blocked",
     "recent_purchases",
 )

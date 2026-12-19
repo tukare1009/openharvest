@@ -28,7 +28,8 @@ WHOLE_LOT_TOLERANCE = 1e-6  # a sale this close to a whole lot sells all of it
 _Derived = tuple[Fraction, Fraction, date, bool, float, float, int]
 
 # Columns of a block's integer array.
-_ID, _LONG_FROM, _ACQUIRED, _ORIGIN, _REPLACEMENT = range(5)
+_ID, _LONG_FROM, _ACQUIRED, _ORIGIN, _REPLACEMENT, _ELIGIBLE = range(6)
+_COLUMNS = 6
 _DAY = timedelta(days=1)
 
 
@@ -38,7 +39,8 @@ class _Block:
 
     seen: int
     derived: dict[int, _Derived]  # by lot id
-    ints: Ints  # shape (lots, 5): id, first long-term day, acquired day, origin, replacement
+    # Shape (lots, 6): id, first long-term day, acquired day, origin, replacement, eligible.
+    ints: Ints
     floats: Floats  # shape (lots, 2): shares, basis
     exact: tuple[Fraction, ...]
 
@@ -64,7 +66,7 @@ def _block(seen: int, lots: Sequence[Lot], old: _Block | None, *, grown: bool) -
     derived: dict[int, _Derived] = {}
     if grown and old is not None:
         derived, lots = known, lots[len(old.exact) :]
-    ints: list[tuple[int, int, int, int, int]] = []
+    ints: list[tuple[int, int, int, int, int, int]] = []
     floats: list[tuple[float, float]] = []
     for lot in lots:
         d = known.get(lot.id)
@@ -85,9 +87,9 @@ def _block(seen: int, lots: Sequence[Lot], old: _Block | None, *, grown: bool) -
                 one_year_after(lot.holding_start + _DAY).toordinal(),
             )
         derived[lot.id] = d
-        ints.append((lot.id, d[6], lot.acquired.toordinal(), lot.origin, d[3]))
+        ints.append((lot.id, d[6], lot.acquired.toordinal(), lot.origin, d[3], lot.wash_eligible))
         floats.append((d[4], d[5]))
-    int_rows = np.array(ints, dtype=np.int64).reshape(-1, 5)
+    int_rows = np.array(ints, dtype=np.int64).reshape(-1, _COLUMNS)
     float_rows = np.array(floats, dtype=np.float64).reshape(-1, 2)
     exact = tuple([lot.qty for lot in lots])
     if grown and old is not None:
@@ -133,7 +135,7 @@ def export_lots(ledger: Ledger, symbols: Sequence[str], on: date) -> LotBook:
             [len(b.exact) for b in current.values()],
         )
     else:
-        ints = np.zeros((0, 5), dtype=np.int64)
+        ints = np.zeros((0, _COLUMNS), dtype=np.int64)
         floats = np.zeros((0, 2), dtype=np.float64)
         stock = np.zeros(0, dtype=np.int64)
     day = on.toordinal()
@@ -151,6 +153,7 @@ def export_lots(ledger: Ledger, symbols: Sequence[str], on: date) -> LotBook:
         age_days=day - ints[:, _ACQUIRED],
         origin=ints[:, _ORIGIN].copy(),
         is_replacement=ints[:, _REPLACEMENT] != 0,
+        wash_eligible=ints[:, _ELIGIBLE] != 0,
         exact_shares=tuple(chain.from_iterable(b.exact for b in current.values())),
         buy_blocked=blocked,
         recent_purchases=recent,
