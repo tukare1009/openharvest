@@ -303,6 +303,9 @@ def test_synthetic_pipeline_end_to_end():
     out = smoke.run(n_stocks=40, n_days=700, seed=3)
     reals = out.ledger.realizations
     assert len(reals) > 100 and all(r.gain < 0 for r in reals)
+    # Distributions were paid, and reached cash.
+    assert out.dividends > 0 and out.capital_returned > 0
+    assert out.dividends == out.ledger.income_received
     assert all(r.disallowed == 0 for r in reals)  # the stand-in never washes
     assert sum(r.long_term for r in reals) >= 10, "the long-term path must be exercised"
     assert sum(not r.long_term for r in reals) >= 10

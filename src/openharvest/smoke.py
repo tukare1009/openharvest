@@ -81,6 +81,8 @@ class SmokeResult:
     predicted_tax: float
     booked_tax: float
     mean_te: float
+    dividends: Fraction
+    capital_returned: Fraction
 
 
 def run(
@@ -91,11 +93,14 @@ def run(
     step: int = 5,
     start_cash: int = 1_000_000,
     threshold: float = 0.10,
+    payout_every: int = 13,
+    payout_rate: float = 0.005,
 ) -> SmokeResult:
     market = make_market(n_stocks, n_days, seed=seed)
     optimizer = ThresholdOptimizer(threshold)
     ledger = Ledger()
     cash = Fraction(start_cash)
+    paid_in = Fraction(0)
     # Each step is checked against the trade list alone, in floats: the shares
     # the ledger holds afterwards and the cash it moved must be what the list
     # says, to within the millionth of a share that buys are rounded down by.
@@ -103,9 +108,34 @@ def run(
     predicted = 0.0
     te: list[float] = []
     steps = 0
+    dividends = Fraction(0)
+    returned = Fraction(0)
     for day in range(0, n_days, step):
         prices = market.prices[day]
-        book = export_lots(ledger, market.symbols, market.dates[day])
+        on = market.dates[day]
+        # Distributions take effect before the day's trades. Every thirteenth
+        # step each held stock pays ``payout_rate`` of its price; every tenth
+        # stock pays it as a return of capital, the rest as a dividend.
+        if steps and steps % payout_every == 0:
+            for i, symbol in enumerate(market.symbols):
+                shares = ledger.position(symbol)
+                if not shares:
+                    continue
+                per_share = Fraction(repr(round(float(prices[i]) * payout_rate, 4)))
+                if i % 10 == 0:
+                    before = ledger.basis(symbol)
+                    gains = ledger.return_of_capital(symbol, on, per_share)
+                    paid = shares * per_share
+                    if before - ledger.basis(symbol) + sum(g.recognized for g in gains) != paid:
+                        raise AssertionError(f"a return of capital on {on} is not accounted for")
+                    returned += paid
+                else:
+                    dividends += ledger.dividend(symbol, on, per_share).amount
+            if ledger.income_received != dividends:
+                raise AssertionError(f"dividend income does not add up on {on}")
+        cash += dividends + returned - paid_in
+        paid_in = dividends + returned
+        book = export_lots(ledger, market.symbols, on)
         held = book.position()
         if expected is not None and not np.allclose(held, expected, rtol=1e-9, atol=2e-6):
             raise AssertionError(f"shares are not conserved before {market.dates[day]}")
@@ -148,6 +178,8 @@ def run(
         predicted_tax=predicted,
         booked_tax=booked,
         mean_te=float(np.mean(te)),
+        dividends=dividends,
+        capital_returned=returned,
     )
 
 
@@ -156,6 +188,10 @@ def main() -> None:
     print(f"steps {out.steps}, lots and sales booked {out.events}")
     print(f"value ${out.value:,.0f} against index ${out.index_value:,.0f}")
     print(f"tax predicted ${out.predicted_tax:,.2f}, booked ${out.booked_tax:,.2f}")
+    print(
+        f"dividends ${float(out.dividends):,.2f},"
+        f" capital returned ${float(out.capital_returned):,.2f}"
+    )
     print(f"mean forecast tracking error {out.mean_te:.2%}")
     print("Synthetic prices: these numbers show the mechanics only.")
 
