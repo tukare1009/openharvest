@@ -51,3 +51,12 @@
   an optimizer gets its cost model and tax rates when it is built.
   `apply_trades` books a proportional cost as fees. M5 may ask the lead to
   widen this.
+- **A trade list says why.** `TradeList.reason` is text for any status other
+  than `OK`; run reports read it, and nothing reads an optimizer's own state.
+- **Identity groups and the wash window travel with the lot book.**
+  `LotBook.group` and `LotBook.wash_window_days` are filled by `export_lots`
+  from `Ledger.identity_group` and `Ledger.wash_window_days`, so an optimizer
+  cannot be configured to disagree with the ledger.
+- **New realizations are read by count.** `Ledger.n_realizations` before a
+  batch and `Ledger.realizations_since(n)` after it; `Ledger.realizations`
+  copies the whole history and is for reports.

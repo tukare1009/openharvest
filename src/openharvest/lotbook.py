@@ -47,6 +47,26 @@ class _Block:
 
 # Derived arrays per ledger. An entry goes when its ledger does.
 _BLOCKS: weakref.WeakKeyDictionary[Ledger, dict[str, _Block]] = weakref.WeakKeyDictionary()
+# Identity groups per ledger, for the universe they were last asked for. A
+# ledger's grouping of a symbol never changes, so this is computed once.
+_GROUPS: weakref.WeakKeyDictionary[Ledger, tuple[tuple[str, ...], Ints]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _groups(ledger: Ledger, symbols: tuple[str, ...]) -> Ints:
+    """Per symbol: the position of the first symbol in the same identity group."""
+    cached = _GROUPS.get(ledger)
+    if cached is not None and (cached[0] is symbols or cached[0] == symbols):
+        return cached[1]
+    first: dict[str, int] = {}
+    out = np.array(
+        [first.setdefault(ledger.identity_group(s), i) for i, s in enumerate(symbols)],
+        dtype=np.int64,
+    )
+    out.flags.writeable = False  # shared by every export of this ledger
+    _GROUPS[ledger] = (symbols, out)
+    return out
 
 
 def _block(seen: int, lots: Sequence[Lot], old: _Block | None, *, grown: bool) -> _Block:
@@ -109,6 +129,7 @@ def export_lots(ledger: Ledger, symbols: Sequence[str], on: date) -> LotBook:
     """
     if ledger.as_of is not None and on < ledger.as_of:
         raise ValueError(f"cannot export lots as of {on}: the ledger is at {ledger.as_of}")
+    symbols = symbols if isinstance(symbols, tuple) else tuple(symbols)
     index = {s: i for i, s in enumerate(symbols)}
     blocks = _BLOCKS.setdefault(ledger, {})
     current: dict[str, _Block] = {}
@@ -146,7 +167,7 @@ def export_lots(ledger: Ledger, symbols: Sequence[str], on: date) -> LotBook:
     return LotBook(
         on=on,
         ledger_version=ledger.version,
-        symbols=tuple(symbols),
+        symbols=symbols,
         lot_id=ints[:, _ID].copy(),
         stock=stock,
         shares=floats[:, 0].copy(),
@@ -160,6 +181,8 @@ def export_lots(ledger: Ledger, symbols: Sequence[str], on: date) -> LotBook:
         exact_shares=tuple(chain.from_iterable(b.exact for b in current.values())),
         buy_blocked=blocked,
         recent_purchases=recent,
+        group=_groups(ledger, symbols),
+        wash_window_days=ledger.wash_window_days,
     )
 
 

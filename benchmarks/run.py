@@ -4,6 +4,7 @@
     uv run python -m benchmarks.run --save     # record this machine's baseline
     uv run python -m benchmarks.run --check    # fail if slower than the baseline
     uv run python -m benchmarks.run --smoke    # tiny sizes: only proves they run
+    uv run python -m benchmarks.run --optimizer  # solve-time distribution by size
 
 Time is the best of several repeats, which is the least noisy figure for a
 single-threaded job. Peak memory is measured in a separate pass with
@@ -30,8 +31,10 @@ from pathlib import Path
 import numpy as np
 
 from openharvest import Ledger, Method, smoke
+from openharvest.interfaces import LotBook
 from openharvest.lotbook import export_lots
-from openharvest.synthetic import make_market
+from openharvest.optimize import OptimizerConfig, TaxAwareOptimizer
+from openharvest.synthetic import SyntheticMarket, make_market
 
 Work = Callable[[], int]  # does the work and returns how many units it did
 BASELINE = Path(__file__).parent / "baseline.json"
@@ -190,6 +193,77 @@ def risk_eval(n_stocks: int, repeats: int) -> Work:
     return work
 
 
+def optimizer_book(
+    market: SyntheticMarket, day: int, n_lots: int, *, seed: int, value: float = 1e7
+) -> tuple[LotBook, float]:
+    """A lot book for ``day`` as arrays, without a ledger: a portfolio near the
+    index, each stock's holding split over lots bought on random earlier days
+    at that day's price. About one lot in forty is inside the wash window, and
+    one stock in thirty cannot be bought. Returns the book and the cash."""
+    n = len(market.symbols)
+    rng = np.random.default_rng(seed)
+    stock = np.sort(np.concatenate((np.arange(n), rng.integers(0, n, n_lots - n))))
+    bought = rng.integers(max(day - 1260, 0), day + 1, n_lots)
+    weight = market.weights(day) * np.exp(rng.normal(0, 0.15, n))
+    weight /= weight.sum()
+    share = rng.uniform(0.3, 1.7, n_lots)
+    share /= np.bincount(stock, weights=share, minlength=n)[stock]
+    shares = np.round(0.995 * value * weight[stock] * share / market.prices[day, stock], 6)
+    shares = np.maximum(shares, 1e-6)
+    age = np.array([(market.dates[day] - market.dates[b]).days for b in bought], dtype=np.int64)
+    recent = np.bincount(stock, weights=np.where(age <= 30, shares, 0.0), minlength=n)
+    book = LotBook(
+        on=market.dates[day],
+        ledger_version=0,
+        symbols=tuple(market.symbols),
+        lot_id=np.arange(n_lots, dtype=np.int64),
+        stock=stock,
+        shares=shares,
+        basis=shares * market.prices[bought, stock],
+        long_term=age > 366,
+        days_to_long_term=np.maximum(367 - age, 0),
+        age_days=age,
+        origin=np.arange(n_lots, dtype=np.int64),
+        is_replacement=np.zeros(n_lots, dtype=np.bool_),
+        wash_eligible=np.ones(n_lots, dtype=np.bool_),
+        exact_shares=(),  # only the ledger reads these, and nothing is booked here
+        buy_blocked=rng.random(n) < 1 / 30,
+        recent_purchases=recent,
+    )
+    return book, 0.005 * value
+
+
+def optimizer_cases(
+    n_stocks: int, n_lots: int, cases: int
+) -> list[tuple[SyntheticMarket, int, LotBook, float]]:
+    market = make_market(n_stocks, 1500, seed=0)
+    out = []
+    for k in range(cases):
+        day = 1499 - 5 * k
+        book, cash = optimizer_book(market, day, n_lots, seed=k)
+        out.append((market, day, book, cash))
+    return out
+
+
+def optimize(n_stocks: int, n_lots: int, cases: int, config: OptimizerConfig | None = None) -> Work:
+    """Solve ``cases`` different days. Setup (market, books) is not timed."""
+    prepared = optimizer_cases(n_stocks, n_lots, cases)
+    optimizer = TaxAwareOptimizer(config)
+
+    def work() -> int:
+        for market, day, book, cash in prepared:
+            optimizer.propose(
+                book=book,
+                risk=market.risk(day),
+                target=market.weights(day),
+                prices=market.prices[day],
+                cash=cash,
+            )
+        return cases
+
+    return work
+
+
 SCENARIOS = (
     Scenario(
         "ledger_churn",
@@ -240,7 +314,145 @@ SCENARIOS = (
         lambda: risk_eval(20, 10),
         "calls",
     ),
+    Scenario(
+        "optimize_100x1000",
+        "optimizer: 100 names, 1,000 lots, 20 days",
+        lambda: optimize(100, 1_000, 20),
+        lambda: optimize(10, 40, 2),
+        "solves",
+    ),
+    Scenario(
+        "optimize_500x3000",
+        "optimizer: 500 names, 3,000 lots, 20 days (the budgeted size)",
+        lambda: optimize(500, 3_000, 20),
+        lambda: optimize(12, 50, 2),
+        "solves",
+    ),
+    Scenario(
+        "optimize_500x5000",
+        "optimizer: 500 names, 5,000 lots, 20 days",
+        lambda: optimize(500, 5_000, 20),
+        lambda: optimize(12, 60, 2),
+        "solves",
+    ),
+    Scenario(
+        "optimize_1000x40000",
+        "optimizer: 1,000 names, 40,000 lots, 10 days",
+        lambda: optimize(1_000, 40_000, 10),
+        lambda: optimize(15, 90, 2),
+        "solves",
+    ),
+    Scenario(
+        "optimize_500x3000_cap",
+        "optimizer: 500 names, 3,000 lots, down to 250 names in one call, 10 days",
+        lambda: optimize(500, 3_000, 10, OptimizerConfig(max_names=250, max_name_exits=None)),
+        lambda: optimize(12, 50, 2, OptimizerConfig(max_names=6, max_name_exits=None)),
+        "solves",
+    ),
 )
+
+# Sizes for ``--optimizer``: names, lots, days solved, name cap, and the most
+# names left in one call on the way to the cap (None: no limit, the whole way
+# at once, which is the most work a call can be asked for).
+OPTIMIZER_SIZES: tuple[tuple[int, int, int, int | None, int | None], ...] = (
+    (100, 1_000, 40, None, None),
+    (500, 3_000, 40, None, None),
+    (500, 5_000, 40, None, None),
+    (1_000, 5_000, 20, None, None),
+    (1_000, 40_000, 20, None, None),
+    (500, 3_000, 20, 250, 10),
+    (500, 3_000, 20, 250, None),
+)
+
+
+def peak_rss_mb() -> float:
+    """The process's peak resident memory so far, which includes the solver's
+    own allocations (``tracemalloc`` does not see those)."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                (name, ctypes.c_size_t)
+                for name in (
+                    "PeakWorkingSetSize",
+                    "WorkingSetSize",
+                    "QuotaPeakPagedPoolUsage",
+                    "QuotaPagedPoolUsage",
+                    "QuotaPeakNonPagedPoolUsage",
+                    "QuotaNonPagedPoolUsage",
+                    "PagefileUsage",
+                    "PeakPagefileUsage",
+                )
+            ]
+
+        counters = Counters()
+        counters.cb = ctypes.sizeof(Counters)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(Counters),
+            wintypes.DWORD,
+        ]
+        if not psapi.GetProcessMemoryInfo(
+            kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+        ):
+            return float("nan")
+        return float(counters.PeakWorkingSetSize) / 2**20
+    import resource
+
+    peak = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return peak / 2**20 if sys.platform == "darwin" else peak / 2**10
+
+
+def optimizer_profile(sizes: tuple[tuple[int, int, int, int | None, int | None], ...]) -> None:
+    """Per-solve time distribution and memory by problem size.
+
+    Sizes run smallest first because the peak resident memory of a process
+    only ever rises: each row's figure is the peak up to and including it.
+    """
+    print(
+        f"{'names':>6}{'lots':>8}{'cap':>6}{'exits':>6}{'median':>10}{'p95':>10}{'max':>10}"
+        f"{'solves':>8}{'in solver':>11}{'python MB':>11}{'peak RSS MB':>13}  statuses"
+    )
+    for n_stocks, n_lots, cases, cap, exits in sizes:
+        prepared = optimizer_cases(n_stocks, n_lots, cases)
+        config = OptimizerConfig(max_names=cap, max_name_exits=exits)
+        optimizer = TaxAwareOptimizer(config)
+        inputs = [
+            {
+                "book": book,
+                "risk": market.risk(day),
+                "target": market.weights(day),
+                "prices": market.prices[day],
+                "cash": cash,
+            }
+            for market, day, book, cash in prepared
+        ]
+        optimizer.propose(**inputs[0])  # load the solver before timing
+        optimizer = TaxAwareOptimizer(config)
+        times, solves, inside = [], 0, 0.0
+        for kwargs in inputs:
+            start = time.perf_counter()
+            optimizer.propose(**kwargs)
+            times.append(time.perf_counter() - start)
+            solves += optimizer.last.solves
+            inside += optimizer.last.solver_seconds
+        rss = peak_rss_mb()
+        tracemalloc.start()
+        TaxAwareOptimizer(config).propose(**inputs[0])
+        python_mb = tracemalloc.get_traced_memory()[1] / 2**20
+        tracemalloc.stop()
+        ms = np.array(times) * 1e3
+        print(
+            f"{n_stocks:>6}{n_lots:>8}{cap or '-':>6}{exits or '-':>6}{np.median(ms):>8.1f}ms"
+            f"{np.percentile(ms, 95):>8.1f}ms{ms.max():>8.1f}ms{solves / cases:>8.1f}"
+            f"{inside / sum(times):>10.0%}{python_mb:>11.1f}{rss:>13.0f}"
+            f"  {optimizer.counters.by_status}"
+        )
 
 
 def measure(setup: Callable[[], Work], repeats: int) -> tuple[float, int, float]:
@@ -263,9 +475,15 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--save", action="store_true", help="record the baseline")
     mode.add_argument("--check", action="store_true", help="fail if slower than the baseline")
     mode.add_argument("--smoke", action="store_true", help="tiny sizes, no timing claims")
+    mode.add_argument(
+        "--optimizer", action="store_true", help="optimizer solve times and memory by size"
+    )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--only", action="append", help="scenario name; may be repeated")
     args = parser.parse_args(argv)
+    if args.optimizer:
+        optimizer_profile(OPTIMIZER_SIZES)
+        return 0
 
     chosen = [s for s in SCENARIOS if not args.only or s.name in args.only]
     results: dict[str, dict[str, float]] = {}

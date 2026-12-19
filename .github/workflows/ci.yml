@@ -19,7 +19,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest --cov --cov-report=term-missing:skip-covered
+      # The default run leaves out tests marked slow; CI runs them all.
+      - run: uv run pytest -m "slow or not slow" --cov --cov-report=term-missing:skip-covered
       - name: Coverage floor on the tax core
         run: uv run coverage report --include="src/openharvest/ledger.py,src/openharvest/lots.py,src/openharvest/tax.py,src/openharvest/selection.py,src/openharvest/_num.py" --fail-under=99
       - name: Synthetic pipeline end to end

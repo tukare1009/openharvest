@@ -8,7 +8,8 @@ One topic per note. Edit in place when facts change.
 - [workstreams.md](workstreams.md): streams, file ownership, merging and concurrency for multi-session work
 - [data.md](data.md): data layout, build and backfill commands, measured numbers, gaps
 - [engine.md](engine.md): ledger events, incremental lot export, measured numbers, mutation checks, gaps
+- [optimizer.md](optimizer.md): problem form, side search, robustness ladder, measured numbers, gaps
 
 Reader-facing docs live one level up: [design](../design.md),
-[data](../data.md), [contracts](../contracts.md), [plan](../plan.md), [engineering standard](../engineering.md),
+[data](../data.md), [optimizer](../optimizer.md), [contracts](../contracts.md), [plan](../plan.md), [engineering standard](../engineering.md),
 [front end](../ui.md), [tax rules](../tax-rules.md).

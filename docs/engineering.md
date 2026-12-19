@@ -113,6 +113,13 @@ excluded; memory is Python and numpy allocations only.
 | Generate a 15-year, 500-stock synthetic market | 0.06 s | | 72 MB |
 | Forecast tracking error, 500 stocks, factor form | 5 µs each | | under 1 MB |
 | Validate a 15-million-row price table against its contract | 0.14 s | | |
+| Optimizer solve, 500 names, 3,000 lots, no name cap | median 114 ms, 95th percentile 134 ms, max 139 ms | 5.5 solves a call | |
+| Optimizer solve, 1,000 names, 40,000 lots | median 1.49 s, max 2.05 s | 5.0 solves a call | |
+| Optimizer solve, 500 names, name cap 250 reached in one call | median 294 ms, max 391 ms | 24 solves a call | |
+| 15-year weekly pipeline, 500 stocks, tax-aware optimizer | 42.4 s, of which 37.2 s in the optimizer | median 49 ms a call | |
+
+The optimizer rows come from `uv run python -m benchmarks.run --optimizer`;
+[optimizer.md](optimizer.md) has the full table and the cost of the side search.
 
 What the baselines say:
 
@@ -215,7 +222,7 @@ pull request or the benchmark output.
 | Contracts and seams | 2026-12-18 | 2026-12-18 | | 2026-12-18 | 2026-12-18 |
 | Index | | | | | |
 | Risk model | | | | | |
-| Optimizer | | | | | |
+| Optimizer | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 |
 | Backtester | | | | | |
 | Study runner | | | | | |
 | API | | | | | |

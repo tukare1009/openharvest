@@ -453,6 +453,33 @@ class Ledger:
         return [copy.copy(r) for r in self._realizations]
 
     @property
+    def n_realizations(self) -> int:
+        """How many realizations there are so far."""
+        return len(self._realizations)
+
+    def realizations_since(self, n: int) -> list[Realization]:
+        """Copies of the realizations after the first ``n``, in order.
+
+        With :attr:`n_realizations` read before a batch of events this gives
+        what the batch realized, at a cost proportional to the batch and not
+        to the whole history. A realization can still change after it is
+        returned (a later purchase can disallow an earlier loss); these are
+        copies as of now.
+        """
+        if n < 0:
+            raise ValueError("n must not be negative")
+        return [copy.copy(r) for r in self._realizations[n:]]
+
+    @property
+    def wash_window_days(self) -> int:
+        """Days either side of a loss sale in which a purchase washes it."""
+        return self._window.days
+
+    def identity_group(self, symbol: str) -> str:
+        """The "substantially identical" group ``symbol`` belongs to."""
+        return self._identical(symbol)
+
+    @property
     def income(self) -> list[Income]:
         """Copies of every cash dividend, in the order they were paid."""
         return [copy.copy(i) for i in self._income]

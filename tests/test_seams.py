@@ -317,3 +317,86 @@ def test_synthetic_pipeline_end_to_end():
     assert out.value == pytest.approx(out.index_value, rel=0.15)
     again = smoke.run(n_stocks=40, n_days=700, seed=3)
     assert again.cash == out.cash and again.value == out.value
+
+
+# ------------------------------------- identity groups, window, realizations
+
+
+def share_class(symbol: str) -> str:
+    return symbol[0]
+
+
+def test_lot_export_carries_the_ledgers_identity_groups_and_window():
+    ledger = Ledger(identical=share_class, wash_window_days=45)
+    ledger.buy("A2", date(2024, 1, 2), 10, 50)
+    symbols = ("B", "A1", "C", "A2", "B2")
+    book = export_lots(ledger, symbols, date(2024, 3, 1))
+    # Each stock points at the first stock of its group in the universe.
+    np.testing.assert_array_equal(book.group, [0, 1, 2, 1, 0])
+    assert book.wash_window_days == 45 == ledger.wash_window_days
+    assert ledger.identity_group("A2") == "A"
+    # The same universe again shares the array; another universe does not reuse it.
+    again = export_lots(ledger, list(symbols), date(2024, 3, 2))
+    assert again.group is book.group
+    other = export_lots(ledger, ("A2", "A1", "B"), date(2024, 3, 2))
+    np.testing.assert_array_equal(other.group, [0, 0, 2])
+    with pytest.raises(ValueError):
+        book.group[0] = 3  # shared between exports, so read-only
+
+
+def test_a_plain_ledger_exports_every_stock_as_its_own_group():
+    ledger, book = two_lots()
+    np.testing.assert_array_equal(book.group, np.arange(len(book.symbols)))
+    assert book.wash_window_days == 30
+
+
+def test_a_lot_book_built_by_hand_defaults_to_own_groups_and_checks_them():
+    _, book = two_lots()
+    fields = {f: getattr(book, f) for f in book.__dataclass_fields__}
+    del fields["group"]
+    plain = type(book)(**fields)
+    np.testing.assert_array_equal(plain.group, np.arange(len(book.symbols)))
+    with pytest.raises(ValueError, match="one entry per stock"):
+        type(book)(**{**fields, "group": np.zeros(1, dtype=np.int64)})
+    bad = np.full(len(book.symbols), len(book.symbols), dtype=np.int64)
+    with pytest.raises(ValueError, match="positions in symbols"):
+        type(book)(**{**fields, "group": bad})
+    with pytest.raises(ValueError, match="wash_window_days"):
+        type(book)(**{**fields, "wash_window_days": -1})
+
+
+def test_realizations_since_returns_copies_of_the_tail():
+    ledger = Ledger()
+    ledger.buy("A", date(2024, 1, 2), 10, 50)
+    ledger.buy("B", date(2024, 1, 2), 10, 50)
+    ledger.sell("A", date(2024, 2, 1), 4, 60)
+    assert ledger.n_realizations == 1
+    mark = ledger.n_realizations
+    ledger.sell("A", date(2024, 2, 2), 3, 40)
+    ledger.sell("B", date(2024, 2, 2), 10, 55)
+    tail = ledger.realizations_since(mark)
+    assert [repr(r) for r in tail] == [repr(r) for r in ledger.realizations[mark:]]
+    assert [r.symbol for r in tail] == ["A", "B"]
+    assert len(tail) == 2 == ledger.n_realizations - mark
+    tail[0].proceeds = Fraction(0)  # a copy: the ledger's own record is untouched
+    assert ledger.realizations[mark].proceeds == 120
+    assert ledger.realizations_since(ledger.n_realizations) == []
+    assert len(ledger.realizations_since(0)) == 3
+    with pytest.raises(ValueError):
+        ledger.realizations_since(-1)
+
+
+def test_a_trade_list_carries_a_reason():
+    _, book = two_lots()
+    plain = trade(book, np.zeros(len(book.symbols)), np.zeros(book.n_lots))
+    assert plain.reason == ""
+    held = TradeList(
+        on=book.on,
+        buys=np.zeros(len(book.symbols)),
+        sells=np.zeros(book.n_lots),
+        predicted_tax=0.0,
+        predicted_te=0.0,
+        status=SolveStatus.HOLD,
+        reason="no prices",
+    )
+    assert held.reason == "no prices"

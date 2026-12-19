@@ -6,8 +6,10 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
+    "clarabel>=0.11.1,<0.12",
     "numpy>=2.0",
  "polars>=1.0",
+    "scipy>=1.13",
  "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
@@ -18,6 +20,8 @@ dev = [
     "ruff>=0.6",
     "mypy>=2.5.0",
     "pytest-cov>=7.1.0",
+    "cvxpy>=1.9.4",
+    "scipy-stubs>=1.18.1.1",
 ]
 
 [build-system]
@@ -29,7 +33,10 @@ packages = ["src/openharvest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# Long simulations are marked slow and left out by default; run everything
+# with: pytest -m "slow or not slow"
+addopts = "-q -m 'not slow'"
+markers = ["slow: long simulations, deselected by default"]
 
 [tool.ruff]
 line-length = 100
@@ -45,6 +52,10 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 strict = true
 files = ["src", "benchmarks"]
+
+[[tool.mypy.overrides]]
+module = ["clarabel", "clarabel.*"]
+ignore_missing_imports = true
 
 [tool.coverage.run]
 branch = true

@@ -13,7 +13,7 @@ is the same security. Lots point into that universe by index.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
 from fractions import Fraction
@@ -144,6 +144,25 @@ class LotBook:
     # sold; shares from the same purchase as the lot sold never count against it
     # (compare ``origin``, ``age_days`` and ``wash_eligible`` per lot to exclude them).
     recent_purchases: Floats
+    # Per stock: the position in ``symbols`` of the first stock in the same
+    # "substantially identical" group, as the ledger defines the groups. A
+    # purchase of one stock of a group washes a loss in another. Left out, every
+    # stock is its own group.
+    group: Ints = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    # Days either side of a loss sale in which a purchase washes it: the
+    # ledger's own setting, and the window ``recent_purchases`` was counted over.
+    wash_window_days: int = 30
+
+    def __post_init__(self) -> None:
+        n = len(self.symbols)
+        if self.group.shape == (0,) and n:
+            object.__setattr__(self, "group", np.arange(n, dtype=np.int64))
+        if self.group.shape != (n,):
+            raise ValueError("group must have one entry per stock")
+        if n and (self.group.min() < 0 or self.group.max() >= n):
+            raise ValueError("group entries must be positions in symbols")
+        if self.wash_window_days < 0:
+            raise ValueError("wash_window_days must not be negative")
 
     @property
     def n_lots(self) -> int:
@@ -179,6 +198,8 @@ class TradeList:
     predicted_tax: float  # USD; negative when net losses are realized
     predicted_te: float  # annualized forecast tracking error after the trades
     status: SolveStatus = SolveStatus.OK
+    # Why the status is not ``OK``, in words, for run reports. Empty when it is.
+    reason: str = ""
 
     def __post_init__(self) -> None:
         if not (np.isfinite(self.buys).all() and np.isfinite(self.sells).all()):
