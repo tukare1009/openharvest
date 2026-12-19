@@ -117,7 +117,12 @@ excluded; memory is Python and numpy allocations only.
 | Optimizer solve, 1,000 names, 40,000 lots | median 1.49 s, max 2.05 s | 5.0 solves a call | |
 | Optimizer solve, 500 names, name cap 250 reached in one call | median 294 ms, max 391 ms | 24 solves a call | |
 | 15-year weekly pipeline, 500 stocks, tax-aware optimizer | 42.4 s, of which 37.2 s in the optimizer | median 49 ms a call | |
+| Risk model full fit, 3,000 stocks, 15 years, 24 factors, writing all tables | 29.2 s (25.1 s in memory) | | 1,506 MB whole process, polars capped at 4 threads |
+| Risk model one-day update, 3,000 stocks | 0.25 s | | |
+| Risk model full fit, 8,000 stocks, 15 years | 76.8 s | | 3,356 MB |
 
+The risk fit meets its 30 s budget at 3,000 stocks by under a second and does
+not meet it at 8,000; the optimized pass is open ([risk-model.md](risk-model.md)).
 The optimizer rows come from `uv run python -m benchmarks.run --optimizer`;
 [optimizer.md](optimizer.md) has the full table and the cost of the side search.
 
@@ -221,7 +226,7 @@ pull request or the benchmark output.
 | Fundamentals | 2026-12-19 | 2026-12-19 | 2026-12-19 | | 2026-12-19 |
 | Contracts and seams | 2026-12-18 | 2026-12-18 | | 2026-12-18 | 2026-12-18 |
 | Index | | | | | |
-| Risk model | | | | | |
+| Risk model | 2026-12-19 | 2026-12-19 | | 2026-12-19 | 2026-12-19 |
 | Optimizer | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 |
 | Backtester | | | | | |
 | Study runner | | | | | |

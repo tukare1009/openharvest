@@ -34,6 +34,7 @@ from openharvest import Ledger, Method, smoke
 from openharvest.interfaces import LotBook
 from openharvest.lotbook import export_lots
 from openharvest.optimize import OptimizerConfig, TaxAwareOptimizer
+from openharvest.risk.panel import Panel
 from openharvest.synthetic import SyntheticMarket, make_market
 
 Work = Callable[[], int]  # does the work and returns how many units it did
@@ -193,6 +194,70 @@ def risk_eval(n_stocks: int, repeats: int) -> Work:
     return work
 
 
+def _risk_market(n_stocks: int, n_days: int) -> Panel:
+    """A synthetic panel shaped like the real one: 12 sectors, 11 styles."""
+    from openharvest.risk.simulate import SimSpec, simulate
+
+    spec = SimSpec(n_stocks=n_stocks, n_days=n_days, n_sectors=12, extra_raw=5, keep_truth=False)
+    return simulate(spec).panel
+
+
+def risk_fit(n_stocks: int, n_days: int) -> Work:
+    """Full fit of the fundamental risk model, in memory (no tables written)."""
+    from openharvest.risk.fundamental import FundamentalParams, new_state, run
+
+    panel = _risk_market(n_stocks, n_days)
+    params = FundamentalParams(burn_in=min(126, n_days // 3))
+
+    def work() -> int:
+        run(new_state(panel, params), panel, lambda chunk: None)
+        return n_days
+
+    return work
+
+
+def risk_update(n_stocks: int, n_days: int) -> Work:
+    """One more day on a fitted state: what a nightly update costs before writing."""
+    import copy
+
+    from openharvest.risk.fundamental import FundamentalParams, new_state, run
+
+    panel = _risk_market(n_stocks, n_days)
+    state = new_state(panel, FundamentalParams(burn_in=min(126, n_days // 3)))
+    run(state, panel.rows(0, n_days - 1), lambda chunk: None)
+    last = panel.rows(n_days - 1, n_days)
+
+    def work() -> int:
+        run(copy.deepcopy(state), last, lambda chunk: None)
+        return 1
+
+    return work
+
+
+def risk_load(n_stocks: int, n_days: int, repeats: int) -> Work:
+    """Read one day's forecast back from the stored tables as a FactorRisk."""
+    import atexit
+    import shutil
+    import tempfile
+
+    from openharvest.risk import pipeline
+    from openharvest.risk.fundamental import FundamentalParams
+    from openharvest.risk.store import RiskStore
+
+    panel = _risk_market(n_stocks, n_days)
+    folder = Path(tempfile.mkdtemp(prefix="openharvest_bench_")) / "fundamental"
+    atexit.register(shutil.rmtree, folder.parent, ignore_errors=True)
+    pipeline.fit_to_store(panel, folder, FundamentalParams(burn_in=n_days - 25, beta_min_obs=20))
+    day = panel.dates[-1]
+
+    def work() -> int:
+        for _ in range(repeats):
+            RiskStore(folder).load(day)  # a new store each time: nothing cached
+        return repeats
+
+    return work
+
+
 def optimizer_book(
     market: SyntheticMarket, day: int, n_lots: int, *, seed: int, value: float = 1e7
 ) -> tuple[LotBook, float]:
@@ -313,6 +378,27 @@ SCENARIOS = (
         lambda: risk_eval(500, 20_000),
         lambda: risk_eval(20, 10),
         "calls",
+    ),
+    Scenario(
+        "risk_fit_500x3780",
+        "fit the fundamental risk model over 15 years of 500 stocks, 24 factors",
+        lambda: risk_fit(500, 3780),
+        lambda: risk_fit(40, 150),
+        "days",
+    ),
+    Scenario(
+        "risk_update_3000",
+        "advance a fitted risk model of 3,000 stocks by one day",
+        lambda: risk_update(3000, 330),
+        lambda: risk_update(40, 150),
+        "days",
+    ),
+    Scenario(
+        "risk_load_3000",
+        "load one day's stored risk forecast for 3,000 stocks from parquet",
+        lambda: risk_load(3000, 150, 20),
+        lambda: risk_load(40, 150, 2),
+        "loads",
     ),
     Scenario(
         "optimize_100x1000",

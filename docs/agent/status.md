@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-18.
+Updated 2026-12-19.
 
 ## Built
 
@@ -16,28 +16,47 @@ Updated 2026-12-18.
 
 ## Next
 
-Merged: M0, M1 (data, pull request 10, reviewed and fixed), M2, the UI design
-brief (signed off 2026-12-19). Data hand-over: `data.md`.
+Merged: M0, M1 data (pull request 10), M2 engine, M5 optimizer (pull request
+11), M4 risk model code (pull request 13), the UI design brief (signed off
+2026-12-19). Each was reviewed by a fresh agent and fixed; the fixes to M5 and
+M4 were not reviewed a second time. Hand-overs: `data.md`, `engine.md`,
+`optimizer.md`, `risk.md`.
 
 Running on the owner's PC since 2026-12-19 (scheduled tasks, see
 `collector.md`): `openharvest-backfill` hourly (40 requests a run, index
-members first; about 1,150 top-500 symbols left, under two days) and
-`openharvest-backup` nightly at 10 PM to `D:\Backups\openharvest`. Check
-progress with `uv run python -m openharvest.data.backfill status`.
+members first) and `openharvest-backup` nightly at 10 PM to
+`D:\Backups\openharvest`. Check progress with
+`uv run python -m openharvest.data.backfill status`.
 
-1. M5 optimizer: built (pull request 11), under independent review. Then
-   fixes and merge; the lock file will need regenerating after M1.
-2. Then M4 risk and M3 index (both need the backfill's index members), then
-   M6. Read prices through `scan_prices`, never `load_prices`, at full size.
-3. Before M3: look by hand at the 42 borderline company-id changes in
-   `master/successor_candidates.parquet`; M6 must refuse
-   `tiingo:suspect_distribution` rows as ordinary dividends.
-4. M1 gate item not met: 23 of the 34 test companies are priced end to end.
+1. M6 backtester and study runner: in progress on branch `m6-backtest`, on
+   the synthetic market. Then an independent review, fixes, merge.
+2. M3 index: needs the backfill's index members. Before it, look by hand at
+   the 42 borderline company-id changes in `master/successor_candidates.parquet`.
+3. M4 gate is open: no real-data accuracy yet. When the panel is full, run
+   `python -m openharvest.risk validate --docs`, decide on the eigenfactor
+   adjustment, and re-measure the noise correction. The fit meets its 30 s
+   budget at 3,000 stocks by under a second and takes 77 s at 8,000.
+4. Data follow-ups found by the risk review, for the data stream:
+   share counts per security for multi-class companies (ten securities have
+   none, among them Meta and classes of Alphabet and Berkshire); a
+   plausibility flag on filed share counts (unit errors of 1,000 and
+   1,000,000); prices with a jump and no split (sid 156789200, 2022-06-21).
+   Lists are in `data/risk/reports/` (`excluded_returns.csv`,
+   `share_counts_not_accepted.csv`).
+5. Before the study grid: time the optimizer with the Ledoit-Wolf baseline
+   (up to 253 factors, dense).
+6. M1 gate item not met: 23 of the 34 test companies are priced end to end.
    Eight of the rest need a source that keeps reused tickers.
+7. Then M7 workbench, M8 study and site, M9 hardening.
+
+Symbols at every seam on real data are `str(sid)`. Read prices through
+`scan_prices`, never `load_prices`, at full size. The backtester refuses
+`tiingo:suspect_distribution` rows as ordinary dividends. `uv run pytest`
+skips tests marked `slow`; CI runs them all.
 
 After a usage-limit reset, resume from here without asking the owner. The
-owner allowed two streams at once on 2026-12-19 for the data and optimizer
-streams only; the default is still one.
+owner allowed two streams at once on 2026-12-19 while the backfill runs; the
+default is still one.
 
 ## Open questions for the owner
 
@@ -45,8 +64,10 @@ streams only; the default is still one.
   stays private until it is.
 - Optional: one month of EODHD ($19.99) to recover large dead companies whose
   ticker was reused (its `_old` symbols are unverified).
-- Optimizer defaults (risk aversion, cash buffer, cost model): the lead picks
-  defaults at the M5 merge unless the owner wants a say.
+- Optimizer defaults were set by the lead at the M5 merge (risk aversion 100,
+  0.1% cash buffer, proportional cost); recalibrate on real data in M8.
+- Risk model sector grouping (11 groups of SIC divisions, this project's own)
+  stands unless the owner objects.
 
 Decided 2026-12-19: free Tiingo tier, no paid plan; backup on this PC's D:
 drive; Yahoo for private cross-checks only.

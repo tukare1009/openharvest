@@ -60,3 +60,4 @@
 - **New realizations are read by count.** `Ledger.n_realizations` before a
   batch and `Ledger.realizations_since(n)` after it; `Ledger.realizations`
   copies the whole history and is for reports.
+- 2026-12-19, risk seam: on real data `FactorRisk.symbols`, `LotBook.symbols` and index targets are all `str(sid)`. The stored risk source serves the forecast dated the day before (`lag=1`); measured cost against same-day is under 1.3%. Baseline models are stored weekly by default. The eigenfactor adjustment waits for the full real panel.

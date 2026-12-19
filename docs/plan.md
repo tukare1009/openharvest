@@ -143,7 +143,7 @@ by year.
 
 - Exposures: market, sectors from SIC codes, and the style factors in the
   design, each standardized with documented outlier handling.
-- Weekly weighted regressions in closed form, factor covariance with
+- Daily weighted regressions in closed form, factor covariance with
   exponential weighting and a Newey-West correction, shrunk specific risk.
 - Two baselines: a statistical PCA model and Ledoit-Wolf shrinkage.
 - Covariance is always carried in factor form (exposures, factor covariance,
