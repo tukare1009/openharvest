@@ -40,6 +40,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*" = ["E501"]
+"web/brief/build.py" = ["E501"]  # an HTML template
 
 [tool.mypy]
 strict = true

@@ -135,6 +135,8 @@ payloads, fonts subset and preloaded, no layout that depends on script.
 1. **Design brief.** Reference study, tokens (type scale, spacing, colour),
    chart style sheet, and one fully worked screen for each surface. The owner
    signs this off before anything else is built.
+   Drafted 2026-12-19 and awaiting sign-off: open `web/brief/index.html` in a
+   browser (rebuild it with `uv run python web/brief/build.py`).
 2. **Design system.** Tokens, table, chart wrappers, form controls and layout
    primitives, each shown on a reference page with all its states.
 3. **Screens on fixtures**, from real engine output on the synthetic market.
