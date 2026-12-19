@@ -27,8 +27,9 @@ GOOD: dict[str, list[dict[str, Any]]] = {
              exchange=None, listed=D1, delisted=D3, delist_reason="acquired"),
     ],
     "ticker_history": [
-        dict(ticker="EMC", start=date(1986, 4, 4), end=date(2016, 9, 6), sid=1),
-        dict(ticker="EMC", start=date(2023, 5, 1), end=None, sid=2),
+        dict(ticker="EMC", start=date(1986, 4, 4), end=date(2016, 9, 6), sid=1,
+             link="provisional"),
+        dict(ticker="EMC", start=date(2023, 5, 1), end=None, sid=2, link="snapshot"),
     ],
     "price_daily": [
         dict(sid=1, date=D1, source="a", open=9.5, high=10.0, low=9.4, close=10.0, volume=2e6),
@@ -43,10 +44,12 @@ GOOD: dict[str, list[dict[str, Any]]] = {
     "fundamental_pit": [
         dict(sid=1, concept="Revenues", period_start=date(2019, 1, 1),
              period_end=date(2019, 9, 30), accepted=T1, accession="0001-19-000001",
-             available=date(2020, 2, 4), value=9e9, unit="USD", form="10-Q"),
+             available=date(2020, 2, 4), value=9e9, unit="USD", form="10-Q",
+             accepted_estimated=False),
         dict(sid=1, concept="Revenues", period_start=date(2019, 7, 1),
              period_end=date(2019, 9, 30), accepted=T1, accession="0001-19-000001",
-             available=date(2020, 2, 4), value=3e9, unit="USD", form="10-Q"),
+             available=date(2020, 2, 4), value=3e9, unit="USD", form="10-Q",
+             accepted_estimated=False),
     ],
     "index_membership": [
         dict(index="top500", effective=D1, sid=1, weight=0.6, shares=1e9),
@@ -153,6 +156,7 @@ BAD = [
     ("ticker_history", dict(ticker="emc"), "upper case"),
     ("ticker_history", dict(end=date(2023, 5, 1)), "two securities"),
     ("ticker_history", dict(end=None), "two securities"),
+    ("ticker_history", dict(link="guessed"), "ticker_history.link"),
     ("price_daily", dict(close=-3.0, high=None, low=None), "below its bound"),
     ("price_daily", dict(close=0.0, high=None, low=None), "below its bound"),
     ("price_daily", dict(high=1.0, low=9.0), "high is not below low"),

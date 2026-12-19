@@ -17,6 +17,14 @@ A file that already exists is never overwritten, so running twice in a day is
 harmless. The day is the calendar date in New York, where the markets are.
 Every run also appends to ``collect.log``, so it can run with no console.
 
+Each download has a timeout and a few retries with jittered backoff; a file is
+written under a temporary name and renamed, so a killed run leaves no partial
+file. Three more commands keep watch over the collection::
+
+    uv run python -m openharvest.collect --verify            # hashes match the manifest
+    uv run python -m openharvest.collect --check-stale 1     # exit 1 if a night was missed
+    uv run python -m openharvest.collect --backup E:/backup  # copy, then verify the copy
+
 Only lists of securities are collected so far. Daily prices for the whole
 market need a source that allows it (see docs/data.md).
 """
@@ -26,9 +34,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import sys
+import time
 import traceback
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -37,9 +46,15 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from ._env import load_env, require
+from .data import http
+from .data.atomic import atomic_open, sweep_temp
+from .data.tradingdays import trading_days_between
 
 USER_AGENT = "openharvest-collector/0.1"
 DEFAULT_ROOT = Path("data") / "collected"
+TIMEOUT_SECONDS = 60.0
+RETRY = http.RetryPolicy(attempts=4, base=2.0, cap=30.0)
+MIN_FREE_BYTES = 500_000_000
 
 Fetch = Callable[[str], bytes]
 
@@ -89,15 +104,29 @@ def market_day() -> date:
     return datetime.now(ZoneInfo("America/New_York")).date()
 
 
-def http_get(url: str) -> bytes:
+def http_get(
+    url: str,
+    *,
+    transport: http.Transport = http.urllib_transport,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bytes:
+    """Download one file: a timeout on every try, up to four tries with jittered
+    backoff on network errors and 5xx. Any other status is an error at once."""
     agent = USER_AGENT
     if urlparse(url).hostname == "www.sec.gov":
         # The SEC's main site refuses clients that do not declare a contact.
         agent = require("OPENHARVEST_SEC_UA")
-    request = urllib.request.Request(url, headers={"User-Agent": agent})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        body: bytes = response.read()
-        return body
+    reply = http.get(
+        url,
+        {"User-Agent": agent},
+        timeout=TIMEOUT_SECONDS,
+        policy=RETRY,
+        transport=transport,
+        sleep=sleep,
+    )
+    if reply.status != 200:
+        raise OSError(f"HTTP {reply.status}")
+    return reply.body
 
 
 def snapshot(
@@ -127,12 +156,13 @@ def snapshot(
             body = fetch(source.url)
             if len(body) < source.min_bytes:
                 raise ValueError(f"response too small: {len(body)} bytes")
+            # Temporary name, then rename: a killed run leaves no partial file,
+            # and an existing file is refused, never overwritten.
+            with atomic_open(target, overwrite=False) as handle:
+                handle.write(body)
         except Exception as err:  # noqa: BLE001 - any failure is recorded and the run goes on
             record |= {"ok": False, "error": f"{type(err).__name__}: {err}"}
         else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with open(target, "xb") as handle:  # "x": refuse to overwrite
-                handle.write(body)
             record |= {
                 "ok": True,
                 "path": target.relative_to(root).as_posix(),
@@ -181,19 +211,132 @@ def parse_symbol_directory(text: str) -> list[dict[str, str]]:
     return rows
 
 
+def latest_days(root: Path, sources: list[Source] | None = None) -> dict[str, date | None]:
+    """The most recent day stored for each source (None if it has no file)."""
+    out: dict[str, date | None] = {}
+    for source in sources if sources is not None else SOURCES:
+        days = []
+        for path in (root / source.name).glob("*/*"):
+            try:
+                days.append(date.fromisoformat(path.name[:10]))
+            except ValueError:
+                continue
+        out[source.name] = max(days, default=None)
+    return out
+
+
+def stale_sources(
+    root: Path, today: date, max_trading_days: int, sources: list[Source] | None = None
+) -> list[str]:
+    """Sources whose latest snapshot is more than ``max_trading_days`` trading
+    days old. Weekends and exchange holidays do not count, so a quiet weekend
+    is not an alarm but a missed weeknight is."""
+    problems = []
+    for name, day in latest_days(root, sources).items():
+        if day is None:
+            problems.append(f"{name}: no snapshot at all")
+        else:
+            age = trading_days_between(day, today)
+            if age > max_trading_days:
+                problems.append(f"{name}: latest snapshot {day} is {age} trading days old")
+    return problems
+
+
+def backup(root: Path, dest: Path) -> tuple[int, list[str]]:
+    """Copy the collection to ``dest`` and verify the copy against the manifest.
+
+    Files already present with the same size are left alone, so a rerun copies
+    only what is new. The manifest and log are always refreshed. Returns the
+    number of files copied and any problem ``verify`` finds in the copy.
+    """
+    copied = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        target = dest / path.relative_to(root)
+        mutable = path.parent == root  # manifest.jsonl and collect.log grow
+        if not mutable and target.exists() and target.stat().st_size == path.stat().st_size:
+            continue
+        with atomic_open(target) as handle, open(path, "rb") as source:
+            shutil.copyfileobj(source, handle)
+        copied += 1
+    return copied, verify(dest)
+
+
+# Small files beside the collection that cannot be rebuilt: the record of
+# which security id means what, and of companies that changed SEC number.
+IDENTITY_FILES = ("sid_registry.json", "company_links.json")
+
+
+def backup_identity(master: Path, dest: Path) -> tuple[int, list[str]]:
+    """Copy the id registry and company links from ``master`` to ``dest``.
+
+    Both files only ever grow. A source smaller than the copy means the
+    original was lost or rebuilt, so the copy is kept and the problem reported.
+    """
+    copied, problems = 0, []
+    for name in IDENTITY_FILES:
+        path, target = master / name, dest / name
+        if not path.exists():
+            if target.exists():
+                problems.append(f"missing: master/{name} (the backup copy is kept)")
+            continue
+        body = path.read_bytes()
+        if target.exists():
+            if target.read_bytes() == body:
+                continue
+            if len(body) < target.stat().st_size:
+                problems.append(f"shrunk: master/{name} (the backup copy is kept)")
+                continue
+        with atomic_open(target) as handle:
+            handle.write(body)
+        copied += 1
+    return copied, problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Snapshot today's public market files.")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--verify", action="store_true", help="check stored files against hashes")
+    parser.add_argument(
+        "--check-stale",
+        type=int,
+        metavar="N",
+        help="exit 1 if any source's latest snapshot is more than N trading days old",
+    )
+    parser.add_argument(
+        "--backup",
+        type=Path,
+        metavar="DEST",
+        help="copy the collection to DEST and verify it; the id registry and company "
+        "links in the sibling master folder go to DEST's sibling master folder",
+    )
     args = parser.parse_args(argv)
     if args.verify:
         problems = verify(args.root)
         print("\n".join(problems) if problems else "all stored files match the manifest")
         return 1 if problems else 0
+    if args.check_stale is not None:
+        problems = stale_sources(args.root, market_day(), args.check_stale)
+        print("\n".join(problems) if problems else "every source is fresh")
+        return 1 if problems else 0
+    if args.backup is not None:
+        copied, problems = backup(args.root, args.backup)
+        more, id_problems = backup_identity(
+            args.root.parent / "master", args.backup.parent / "master"
+        )
+        copied, problems = copied + more, problems + id_problems
+        print(f"copied {copied} files to {args.backup}")
+        print("\n".join(problems) if problems else "the copy matches the manifest")
+        return 1 if problems else 0
     load_env()
     args.root.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     try:
+        strays = sweep_temp(args.root)
+        if strays:
+            lines.append(f"removed {strays} partial files left by an interrupted run")
+        free = shutil.disk_usage(args.root).free
         records = snapshot(args.root, market_day())
         for record in records:
             detail = f"{record['bytes']:,} bytes" if record["ok"] else record["error"]
@@ -201,6 +344,9 @@ def main(argv: list[str] | None = None) -> int:
         if not records:
             lines.append("nothing to do: today's files are already stored")
         code = 0 if all(r["ok"] for r in records) else 1
+        if free < MIN_FREE_BYTES:
+            lines.append(f"FAIL low disk space: {free / 1e6:,.0f} MB free")
+            code = 1
     except Exception:  # noqa: BLE001 - a scheduled run has no console to show a crash
         lines.append("CRASH " + " | ".join(traceback.format_exc().splitlines()))
         code = 2

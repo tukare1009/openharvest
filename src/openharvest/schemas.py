@@ -252,6 +252,8 @@ SECURITY = Table(
     ),
 )
 
+TICKER_LINKS = ("snapshot", "confirmed", "provisional")
+
 TICKER_HISTORY = Table(
     "ticker_history",
     "Which security a ticker meant on each date.",
@@ -260,6 +262,16 @@ TICKER_HISTORY = Table(
         Column("start", DATE, "First day the ticker meant this security."),
         Column("end", DATE, "Last day, inclusive; null while current.", nullable=True),
         Column("sid", SID, "Security id.", min=0),
+        Column(
+            "link",
+            STR,
+            "How the row is known. snapshot: the ticker was seen on the SEC's map on "
+            "those days. confirmed: a price vendor's symbol history whose owner is "
+            "checked; the label is the vendor's last symbol for the security and may "
+            "not be the ticker used on the day. provisional: ticker evidence and "
+            "dates fit, the owner's name not yet compared.",
+            allowed=TICKER_LINKS,
+        ),
     ),
     key=("ticker", "start"),
     rules=(
@@ -375,6 +387,12 @@ FUNDAMENTAL_PIT = Table(
         Column("value", F64, "Reported value."),
         Column("unit", STR, "Unit as reported, e.g. USD, shares."),
         Column("form", STR, "Form type of the filing, e.g. 10-K, 10-Q."),
+        Column(
+            "accepted_estimated",
+            BOOL,
+            "True when the acceptance time was missing and the end of the filing "
+            "day was used instead.",
+        ),
     ),
     key=("sid", "concept", "period_start", "period_end", "accepted", "accession"),
     rules=(

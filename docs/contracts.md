@@ -61,6 +61,7 @@ Key: `ticker`, `start`.
 | `start` | date | no | First day the ticker meant this security. |
 | `end` | date | yes | Last day, inclusive; null while current. |
 | `sid` | int32 | no | Security id. At least 0. |
+| `link` | string | no | How the row is known. snapshot: the ticker was seen on the SEC's map on those days. confirmed: a price vendor's symbol history whose owner is checked; the label is the vendor's last symbol for the security and may not be the ticker used on the day. provisional: ticker evidence and dates fit, the owner's name not yet compared. One of: `snapshot`, `confirmed`, `provisional`. |
 
 Also checked:
 
@@ -138,6 +139,7 @@ Key: `sid`, `concept`, `period_start`, `period_end`, `accepted`, `accession`.
 | `value` | float64 | no | Reported value. |
 | `unit` | string | no | Unit as reported, e.g. USD, shares. |
 | `form` | string | no | Form type of the filing, e.g. 10-K, 10-Q. |
+| `accepted_estimated` | bool | no | True when the acceptance time was missing and the end of the filing day was used instead. |
 
 Also checked:
 
