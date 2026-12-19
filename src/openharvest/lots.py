@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+from enum import StrEnum
 from fractions import Fraction
 
 from ._num import ZERO
@@ -34,6 +35,10 @@ class Lot:
     ``holding_start`` is the acquisition date used for the holding period. It
     is earlier than ``acquired`` when a wash sale carried over the holding
     period of the shares that were sold.
+
+    ``wash_eligible`` is false for shares that were not bought: shares received
+    in a stock merger or a spin-off. They keep the purchase date of the shares
+    they came from, but they can never be the replacement shares of a wash sale.
     """
 
     id: int
@@ -45,6 +50,7 @@ class Lot:
     origin: int
     wash_adj: Fraction = ZERO
     is_replacement: bool = False
+    wash_eligible: bool = True
 
     @property
     def cost_per_share(self) -> Fraction:
@@ -58,14 +64,35 @@ class Lot:
         return is_long_term(self.holding_start, on)
 
 
+class Kind(StrEnum):
+    """What produced a realization."""
+
+    SALE = "sale"
+    CASH_MERGER = "merger_cash"  # every share exchanged for cash
+    CASH_IN_LIEU = "cash_in_lieu"  # a fractional share paid out in cash in a stock merger
+    DELISTING = "delisting"  # closed out at a terminal value
+    WORTHLESS = "worthless"  # closed out at zero
+    RETURN_OF_CAPITAL = "return_of_capital"  # a distribution larger than the basis left
+    BOOT = "merger_boot"  # gain recognized on the cash part of a cash-and-stock merger
+
+    @property
+    def closes_shares(self) -> bool:
+        """False for a gain recognized on shares that stay open."""
+        return self not in (Kind.RETURN_OF_CAPITAL, Kind.BOOT)
+
+
 @dataclass(slots=True, eq=False)
 class Realization:
-    """Shares from one lot sold in one sale.
+    """Shares from one lot sold in one sale, or a gain recognized on a lot.
 
     ``wash_qty`` and ``disallowed`` can grow for 30 days after the sale, when a
     later purchase turns part of the loss into a wash sale. ``qty`` and
     ``wash_qty`` are restated in post-split shares if the stock splits while
     the sale is still inside that window.
+
+    When ``kind.closes_shares`` is false nothing was sold: ``qty`` is the
+    number of shares the cash was paid on, ``proceeds`` is the part of that
+    cash recognized as gain, and ``basis`` is zero.
     """
 
     id: int
@@ -81,6 +108,7 @@ class Realization:
     long_term: bool
     wash_qty: Fraction = ZERO
     disallowed: Fraction = ZERO
+    kind: Kind = Kind.SALE
 
     @property
     def gain(self) -> Fraction:
@@ -96,3 +124,19 @@ class Realization:
     def unmatched(self) -> Fraction:
         """Loss shares not yet matched to replacement shares."""
         return self.qty - self.wash_qty if self.gain < 0 else ZERO
+
+
+@dataclass(slots=True, eq=False)
+class Income:
+    """A cash dividend received on the shares held on its date.
+
+    The ledger records the amount only. Whether a dividend is "qualified"
+    depends on how long the shares are held around the ex-dividend date,
+    including after it, and is not decided here (see ``docs/tax-rules.md``).
+    """
+
+    id: int
+    symbol: str
+    on: date
+    shares: Fraction
+    amount: Fraction

@@ -8,7 +8,7 @@ from fractions import Fraction
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from openharvest import Ledger, Method, summarize, tax_netted, tax_unlimited
+from openharvest import Ledger, LedgerError, Method, summarize, tax_netted, tax_unlimited
 
 START = date(2018, 1, 2)
 SYMBOLS = ["A", "B"]
@@ -229,3 +229,258 @@ def test_more_gain_never_means_less_tax(short, long, extra):
 )
 def test_netting_agrees_with_unlimited_when_there_are_only_gains(short, long):
     assert tax_netted(short, long).tax == tax_unlimited(short, long)
+
+
+# ------------------------------------------------- with every kind of event
+
+ALL = ["A", "B", "C"]
+ratios = st.sampled_from([Fraction(1, 3), Fraction(1, 2), Fraction(1), Fraction(3, 2), Fraction(2)])
+parts = st.sampled_from([Fraction(0), Fraction(1, 10), Fraction(1, 3), Fraction(3, 4)])
+cash = st.fractions(min_value=Fraction(1, 2), max_value=14, max_denominator=2)
+maybe_cash = st.none() | cash
+names = st.sampled_from(ALL)
+
+actions = st.one_of(
+    *[st.tuples(st.just("buy"), names, quantities, prices)] * 4,
+    *[st.tuples(st.just("sell"), names, quantities, prices, st.sampled_from(list(Method)))] * 4,
+    st.tuples(st.just("split"), names, ratios),
+    st.tuples(st.just("stock_dividend"), names, ratios),
+    st.tuples(st.just("dividend"), names, cash),
+    st.tuples(st.just("return_of_capital"), names, cash),
+    st.tuples(st.just("cash_merger"), names, cash),
+    st.tuples(st.just("stock_merger"), names, names, ratios, maybe_cash),
+    st.tuples(st.just("mixed_merger"), names, names, ratios, cash, cash, maybe_cash),
+    st.tuples(st.just("spin_off"), names, names, ratios, parts),
+    st.tuples(st.just("rename"), names, names),
+    st.tuples(st.just("delist"), names, cash),
+    st.tuples(st.just("worthless"), names),
+)
+events = st.lists(
+    st.tuples(
+        st.sampled_from([0, 0, 1, 2, 5, 10, 15, 29, 30, 31, 60, 370]),
+        st.integers(0, 7),  # mostly: act on a security that is held
+        actions,
+    ),
+    min_size=4,
+    max_size=30,
+)
+
+
+class Books:
+    """What the events themselves say happened to shares and cash.
+
+    Kept with one line of arithmetic per event and no lots, so it shares
+    nothing with the ledger's bookkeeping.
+    """
+
+    def __init__(self) -> None:
+        self.shares = dict.fromkeys(ALL, ZERO)
+        self.cash = ZERO
+        self.dividends = ZERO
+
+
+def play(sequence, *, wash_sales=True, fifo=False, check=None) -> tuple[Ledger, Books]:
+    ledger, books = Ledger(wash_sales=wash_sales), Books()
+    held = books.shares
+    today = START
+    for gap, aim, action in sequence:
+        today += timedelta(days=gap)
+        kind, s = action[0], action[1]
+        owned = [x for x in ALL if held[x]]
+        if kind != "buy" and owned and aim < 6:
+            s = owned[aim % len(owned)]
+        try:
+            if kind == "buy":
+                ledger.buy(s, today, action[2], action[3])
+                held[s] += action[2]
+                books.cash -= action[2] * action[3]
+            elif kind == "sell":
+                q = min(action[2], held[s])
+                ledger.sell(s, today, q, action[3], method=Method.FIFO if fifo else action[4])
+                held[s] -= q
+                books.cash += q * action[3]
+            elif kind == "split":
+                ledger.split(s, today, action[2])
+                held[s] *= action[2]
+            elif kind == "stock_dividend":
+                ledger.stock_dividend(s, today, action[2])
+                held[s] *= 1 + action[2]
+            elif kind == "dividend":
+                ledger.dividend(s, today, action[2])
+                books.cash += held[s] * action[2]
+                books.dividends += held[s] * action[2]
+            elif kind == "return_of_capital":
+                ledger.return_of_capital(s, today, action[2])
+                books.cash += held[s] * action[2]
+            elif kind in ("cash_merger", "delist"):
+                getattr(ledger, kind)(s, today, action[2])
+                books.cash += held[s] * action[2]
+                held[s] = ZERO
+            elif kind == "worthless":
+                ledger.worthless(s, today)
+                held[s] = ZERO
+            elif kind in ("stock_merger", "mixed_merger"):
+                into, ratio, lieu = action[2], action[3], action[-1]
+                paid, worth = (action[4], action[5]) if kind == "mixed_merger" else (ZERO, None)
+                ledger.stock_merger(
+                    s, today, into, ratio, cash=paid, into_price=worth, cash_in_lieu=lieu
+                )
+                got = held[s] * ratio
+                books.cash += held[s] * paid
+                if lieu is not None:
+                    books.cash += (got % 1) * lieu
+                    got -= got % 1
+                held[into] += got
+                held[s] = ZERO
+            elif kind == "spin_off":
+                ledger.spin_off(s, today, action[2], action[3], action[4])
+                held[action[2]] += held[s] * action[3]
+            else:
+                ledger.rename(s, today, action[2])
+                held[action[2]], held[s] = held[s], ZERO
+        except LedgerError:
+            pass  # refused: neither the ledger nor the books moved
+        if check is not None:
+            check(ledger, books)
+    return ledger, books
+
+
+def conserved(ledger: Ledger, books: Books) -> None:
+    reals = ledger.realizations
+    for symbol in ALL:
+        assert ledger.position(symbol) == books.shares[symbol]
+    disallowed = total(r.disallowed for r in reals)
+    # Every dollar paid is in an open lot, in a sold lot, or came back as a
+    # return of capital; disallowed losses were added on top.
+    assert (
+        ledger.basis() + total(r.basis for r in reals)
+        == ledger.cost_paid + disallowed - ledger.capital_returned
+    )
+    assert total(r.proceeds for r in reals) == ledger.proceeds_received
+    assert total(i.amount for i in ledger.income) == ledger.income_received == books.dividends
+    # All the cash that moved is accounted for under exactly one heading.
+    assert (
+        ledger.proceeds_received
+        + ledger.capital_returned
+        + ledger.income_received
+        - ledger.cost_paid
+        == books.cash
+    )
+    # Recognized results differ from cash results, dividends aside, only by what is still open.
+    assert (
+        total(r.recognized for r in reals)
+        == ledger.proceeds_received + ledger.capital_returned - ledger.cost_paid + ledger.basis()
+    )
+
+
+@settings(max_examples=400, deadline=None)
+@given(events)
+def test_every_event_conserves_shares_basis_and_cash(sequence):
+    play(sequence, check=conserved)
+
+
+def bounded(ledger: Ledger, books: Books) -> None:
+    for r in ledger.realizations:
+        assert r.qty > 0 and r.proceeds >= 0 and r.basis >= 0
+        assert 0 <= r.wash_qty <= r.qty
+        assert r.holding_start <= r.acquired <= r.sold
+        if r.gain >= 0:
+            assert r.disallowed == 0 and r.wash_qty == 0
+        else:
+            assert r.disallowed == -r.gain * r.wash_qty / r.qty
+        if not r.kind.closes_shares:
+            assert r.basis == 0 and r.gain > 0
+    for symbol in ALL:
+        lots = ledger.lots(symbol)
+        # Date order is what FIFO and the wash-sale queries rely on.
+        assert [lot.acquired for lot in lots] == sorted(lot.acquired for lot in lots)
+        for lot in lots:
+            assert lot.symbol == symbol and lot.qty > 0
+            assert 0 <= lot.wash_adj <= lot.basis
+            assert lot.holding_start <= lot.acquired
+            assert (lot.wash_adj > 0) <= lot.is_replacement
+            if not lot.is_replacement:
+                assert lot.holding_start == lot.acquired
+
+
+@settings(max_examples=300, deadline=None)
+@given(events)
+def test_bounds_hold_after_every_event(sequence):
+    play(sequence, check=bounded)
+
+
+@settings(max_examples=300, deadline=None)
+@given(events)
+def test_deferred_losses_come_back_once_everything_is_closed(sequence):
+    """Close every position, wait, and the recognized total is the cash profit."""
+    ledger, _ = play(sequence)
+    end = START + timedelta(days=30 * 400)
+    for n, symbol in enumerate(ledger.symbols()):
+        # A sale, a cash merger and a write-off all have to release the deferral.
+        (ledger.cash_merger, ledger.delist, lambda s, on, _: ledger.worthless(s, on))[n % 3](
+            symbol, end, 7
+        )
+    assert ledger.basis() == 0 and ledger.lots() == []
+    recognized = total(r.recognized for r in ledger.realizations)
+    assert recognized == ledger.proceeds_received + ledger.capital_returned - ledger.cost_paid
+
+
+@settings(max_examples=300, deadline=None)
+@given(events)
+def test_wash_rule_only_defers_under_every_event(sequence):
+    """With FIFO a ledger with the rule and one without sell the same shares.
+
+    They then differ by exactly the disallowed losses still sitting in open
+    lots: in basis, and in what has been recognized so far. Cash is the same.
+    """
+
+    def compare(pair: list[Ledger]) -> None:
+        washed, plain = pair
+        deferred = total(lot.wash_adj for lot in washed.lots())
+        assert washed.basis() - plain.basis() == deferred
+        assert (
+            total(r.recognized for r in washed.realizations)
+            - total(r.recognized for r in plain.realizations)
+            == deferred
+        )
+        assert all(r.disallowed == 0 for r in plain.realizations)
+        for name in ("cost_paid", "income_received"):
+            assert getattr(washed, name) == getattr(plain, name)
+        # A deferred loss shelters cash from being gain, so the split of cash
+        # between proceeds and returned capital may differ; the sum may not.
+        assert (
+            washed.proceeds_received + washed.capital_returned
+            == plain.proceeds_received + plain.capital_returned
+        )
+
+    washed, _ = play(sequence, fifo=True)
+    plain, _ = play(sequence, fifo=True, wash_sales=False)
+    compare([washed, plain])
+
+
+@settings(max_examples=150, deadline=None)
+@given(events, st.fractions(min_value=Fraction(1, 4), max_value=9, max_denominator=4))
+def test_scaling_every_dollar_scales_every_result(sequence, k):
+    def scaled(action):
+        kind = action[0]
+        if kind in ("buy", "sell"):
+            return (*action[:3], action[3] * k, *action[4:])
+        if kind in ("dividend", "return_of_capital", "cash_merger", "delist"):
+            return (*action[:2], action[2] * k)
+        if kind == "stock_merger":
+            return (*action[:4], None if action[4] is None else action[4] * k)
+        if kind == "mixed_merger":
+            lieu = None if action[6] is None else action[6] * k
+            return (*action[:4], action[4] * k, action[5] * k, lieu)
+        return action
+
+    base, _ = play(sequence)
+    big, _ = play([(gap, aim, scaled(a)) for gap, aim, a in sequence])
+    assert big.basis() == k * base.basis()
+    assert [r.recognized for r in big.realizations] == [k * r.recognized for r in base.realizations]
+    assert [r.kind for r in big.realizations] == [r.kind for r in base.realizations]
+    assert big.income_received == k * base.income_received
+    assert big.capital_returned == k * base.capital_returned
+    assert [(lot.qty, lot.holding_start) for lot in big.lots()] == [
+        (lot.qty, lot.holding_start) for lot in base.lots()
+    ]
