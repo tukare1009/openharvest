@@ -99,15 +99,17 @@ How the memory targets are met:
 
 ## Measured baselines
 
-Taken 2026-12-18 on the reference machine (16 logical cores, Windows 11,
+Taken 2026-12-19 (after M2) on the reference machine (16 logical cores, Windows 11,
 Python 3.12) with `uv run python -m benchmarks.run`. Best of three, setup
 excluded; memory is Python and numpy allocations only.
 
 | Scenario | Time | Rate | Peak memory |
 |---|---|---|---|
-| 15-year weekly synthetic pipeline, 500 stocks, stand-in optimizer | 28.1 s | 27 steps/s | 72 MB |
-| Export 2,500 open lots to arrays | 4.2 ms each | | under 1 MB |
-| Ledger stress: 50,000 random buys and partial sales, 50 symbols | 32.5 s | 1,540 events/s | 402 MB |
+| 15-year weekly synthetic pipeline, 500 stocks, stand-in optimizer | 6.8 s (was 28.1 s before M2) | 111 steps/s | 74 MB |
+| Export 2,500 open lots to arrays, nothing changed | 1.3 ms each (was 4.2 ms) | | under 1 MB |
+| Export 40,000 open lots after 100 buys and 10 sales | 9.3 ms each | | 12 MB |
+| 15 years of dividends and corporate actions, 500 stocks, 20 lots each | 1.15 s | 26,900 events/s | 16 MB |
+| Ledger stress: 50,000 random buys and partial sales, 50 symbols | 37.8 s | 1,320 events/s | 407 MB |
 | Generate a 15-year, 500-stock synthetic market | 0.06 s | | 72 MB |
 | Forecast tracking error, 500 stocks, factor form | 5 µs each | | under 1 MB |
 | Validate a 15-million-row price table against its contract | 0.14 s | | |
@@ -122,8 +124,8 @@ What the baselines say:
   the time). What remains is converting every open lot from exact numbers to
   floats at each step. The stand-in optimizer leaves about 38,600 open lots
   after 15 years, far more than a real one should, so this is a stress case.
-  M2 makes the export incremental (convert a lot once, update only what
-  changed) and re-measures.
+  M2 made the export incremental (a lot is converted once and only changed
+  symbols are rebuilt), which took the run from 28.1 s to 6.8 s.
 - **A check that walks every lot at every step is not free.** Comparing the
   exported book with the ledger lot by lot cost 10 s of the run. The ledger
   now carries an event counter, and the staleness check is one comparison.
@@ -205,7 +207,7 @@ pull request or the benchmark output.
 | Component | Correct | Measured | Optimized | Hardened | Reviewed |
 |---|---|---|---|---|---|
 | Ledger core | 2026-12-11 | 2026-12-18 | | | |
-| Ledger corporate actions | | | | | |
+| Ledger corporate actions | 2026-12-18 | 2026-12-19 | | 2026-12-18 | 2026-12-18 |
 | Collector | 2026-12-11 | | | | |
 | Security master | | | | | |
 | Prices | | | | | |
