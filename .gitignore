@@ -12,3 +12,5 @@ build/
 data/
 .env
 benchmarks/baseline.json
+.coverage
+htmlcov/
