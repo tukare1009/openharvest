@@ -141,7 +141,7 @@ so they can be fetched whenever needed.
   so it cannot snapshot the whole market each night. See `docs/data.md`.
 - **No backup is running yet.** `data/collected/` exists only on this PC. It
   is small (about 2 MB a day) and cannot be re-created. The destination is
-  decided and the command is above; the scheduled task is not yet created.
+  decided and the command is above; both scheduled tasks were created on 2026-12-19 (`openharvest-backfill`, `openharvest-backup`).
 - **Nobody is told when a night is missed.** `--check-stale` only sets an
   exit code; wiring it to a notification is open.
 - The day label is the New York calendar date. A run after midnight Eastern

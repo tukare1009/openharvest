@@ -16,28 +16,40 @@ Updated 2026-12-18.
 
 ## Next
 
-Merged: M0, M2, the contract additions after M2, post-M2 baselines, dividends
-and returns of capital in the synthetic run, and the UI design brief
-(`web/brief/`, signed off by the owner as drawn on 2026-12-19).
+Merged: M0, M1 (data, pull request 10, reviewed and fixed), M2, the UI design
+brief (signed off 2026-12-19). Data hand-over: `data.md`.
 
-1. Data stream (M1): started 2026-12-19 as a subagent on branch `m1-data`.
-   When it reports: independent review by a fresh subagent, fixes, merge.
-2. Then M5 optimizer, M4 risk, M3 index, one at a time.
-3. The front end may now proceed past the brief (design system, then screens
-   on fixtures) when its turn comes in Wave 3.
+Running on the owner's PC since 2026-12-19 (scheduled tasks, see
+`collector.md`): `openharvest-backfill` hourly (40 requests a run, index
+members first; about 1,150 top-500 symbols left, under two days) and
+`openharvest-backup` nightly at 10 PM to `D:\Backups\openharvest`. Check
+progress with `uv run python -m openharvest.data.backfill status`.
 
-After a usage-limit reset, resume from here without asking the owner.
+1. M5 optimizer: built (pull request 11), under independent review. Then
+   fixes and merge; the lock file will need regenerating after M1.
+2. Then M4 risk and M3 index (both need the backfill's index members), then
+   M6. Read prices through `scan_prices`, never `load_prices`, at full size.
+3. Before M3: look by hand at the 42 borderline company-id changes in
+   `master/successor_candidates.parquet`; M6 must refuse
+   `tiingo:suspect_distribution` rows as ordinary dividends.
+4. M1 gate item not met: 23 of the 34 test companies are priced end to end.
+   Eight of the rest need a source that keeps reused tickers.
+
+After a usage-limit reset, resume from here without asking the owner. The
+owner allowed two streams at once on 2026-12-19 for the data and optimizer
+streams only; the default is still one.
 
 ## Open questions for the owner
 
-- Backup location for `data/collected/` (see `collector.md`).
-- Whether to pay for a price plan. Less urgent than thought: see the limits
-  under "Price-source limits" below.
-- Settled 2026-12-11: one agent at a time plus the lead.
-- Sign-off on the UI design brief once it exists.
-- GitHub remote: private at github.com/tukare1009/openharvest (created 2026-12-11).
-  Stays private until the owner confirms the policy check. Going public shows
-  the full commit history and dates.
+- Employer outside-activity and IP policy check: not confirmed. The repo
+  stays private until it is.
+- Optional: one month of EODHD ($19.99) to recover large dead companies whose
+  ticker was reused (its `_old` symbols are unverified).
+- Optimizer defaults (risk aversion, cash buffer, cost model): the lead picks
+  defaults at the M5 merge unless the owner wants a say.
+
+Decided 2026-12-19: free Tiingo tier, no paid plan; backup on this PC's D:
+drive; Yahoo for private cross-checks only.
 
 ## Price-source limits
 

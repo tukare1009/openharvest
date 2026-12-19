@@ -50,7 +50,7 @@ looser limits.
 
 | Operation | Target |
 |---|---|
-| Load the full daily price panel into memory | under 1 s |
+| Read prices for one use through `scan_prices` (a year, or a few columns of the whole panel) | under 1 s; measured 0.04 to 0.38 s at 51.8M rows. A full sorted, validated `load_prices` takes 4.8 s and 10.5 GB there, so it is for tests and small panels only |
 | Any (security, date) identity lookup | under 1 ms |
 | Risk model, full-history fit | under 30 s |
 | Risk model, one-day incremental update | under 2 s |
@@ -208,10 +208,10 @@ pull request or the benchmark output.
 |---|---|---|---|---|---|
 | Ledger core | 2026-12-11 | 2026-12-18 | | | |
 | Ledger corporate actions | 2026-12-18 | 2026-12-19 | | 2026-12-18 | 2026-12-18 |
-| Collector | 2026-12-11 | | | | |
-| Security master | | | | | |
-| Prices | | | | | |
-| Fundamentals | | | | | |
+| Collector | 2026-12-11 | | | 2026-12-19 | 2026-12-19 |
+| Security master | 2026-12-19 | 2026-12-19 | | 2026-12-19 | 2026-12-19 |
+| Prices | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 |
+| Fundamentals | 2026-12-19 | 2026-12-19 | 2026-12-19 | | 2026-12-19 |
 | Contracts and seams | 2026-12-18 | 2026-12-18 | | 2026-12-18 | 2026-12-18 |
 | Index | | | | | |
 | Risk model | | | | | |
