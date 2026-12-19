@@ -16,20 +16,22 @@ Updated 2026-12-18.
 
 ## Next
 
-M0 is merged (2026-12-18), and an independent review's findings are fixed: data contracts
-(`schemas.py`, generated `docs/contracts.md`), seam types (`interfaces.py`),
-lot export and trade booking (`lotbook.py`), the true factor structure on the
-synthetic market, an end-to-end synthetic run (`smoke.py`), the benchmark
-harness (`benchmarks/run.py`) with baselines in `docs/engineering.md`, strict
-typing, branch coverage with a floor on the tax core, and a repo hygiene test.
+Merged: M0 (contracts, seams, benchmarks, CI) and M2 (engine: incremental lot
+export, nine corporate-action events, citations checked, review fixes). The
+15-year synthetic run is 6.1 s (was 28 s). Engine hand-over: `engine.md`.
 
-Not done in M0: the UI design brief (first job of the app stream) and branch
-protection on `main` (see Gotchas).
+Stopped on 2026-12-19 when the usage limit was reached, mid lead follow-up
+(branch `lead-after-m2`): contract additions for realization kind, dividend
+income, `wash_eligible`, worthless actions.
 
-1. Wave 1, one stream at a time: engine (M2), then data (M1), then the UI
-   design brief. Each on its own branch, merged by pull request.
-2. M2 starts from the baselines: make the lot export incremental, then the
-   corporate-action events.
+1. Lead: merge `lead-after-m2` once CI is green; update the baselines and
+   component record in `docs/engineering.md` with the M2 numbers (pipeline
+   6.1 s, export 1.2 ms, 241 tests in 49 s); have `smoke.py` exercise a few
+   corporate actions.
+2. Data stream (M1), as a subagent on the Fable model in its own worktree:
+   security master, prices within the limits below, fundamentals, collector
+   hardening.
+3. Then the UI design brief, then M5, M4, M3.
 
 ## Open questions for the owner
 

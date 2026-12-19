@@ -36,9 +36,9 @@ GOOD: dict[str, list[dict[str, Any]]] = {
     ],
     "corporate_action": [
         dict(action_id=7, sid=1, ex_date=D1, pay_date=D3, kind="cash_dividend", ratio=None,
-             cash=0.25, other_sid=None, basis_fraction=None, source="a"),
+             cash=0.25, other_sid=None, basis_fraction=None, other_price=None, source="a"),
         dict(action_id=3, sid=1, ex_date=D2, pay_date=None, kind="spin_off", ratio=0.5,
-             cash=None, other_sid=2, basis_fraction=0.2, source="a"),
+             cash=None, other_sid=2, basis_fraction=0.2, other_price=None, source="a"),
     ],
     "fundamental_pit": [
         dict(sid=1, concept="Revenues", period_start=date(2019, 1, 1),
@@ -83,17 +83,23 @@ GOOD: dict[str, list[dict[str, Any]]] = {
     ],
     "lot_snapshot": [
         dict(run_id="r1", date=D2, lot_id=4, sid=1, origin=4, shares=7.0, basis=35.0,
-             acquired=D1, holding_start=D1, wash_adj=0.0, is_replacement=False),
+             acquired=D1, holding_start=D1, wash_adj=0.0, is_replacement=False, wash_eligible=True),
         dict(run_id="r1", date=D2, lot_id=5, sid=1, origin=5, shares=1.0, basis=6.0,
-             acquired=D2, holding_start=D1, wash_adj=1.0, is_replacement=True),
+             acquired=D2, holding_start=D1, wash_adj=1.0, is_replacement=True, wash_eligible=True),
     ],
     "realization": [
-        dict(run_id="r1", realization_id=1, sid=1, lot_id=4, origin=4, sold=D2, shares=3.0,
+        dict(run_id="r1", realization_id=1, sid=1, lot_id=4, origin=4, kind="sale", sold=D2,
+             shares=3.0,
              proceeds=12.0, basis=15.0, acquired=D1, holding_start=D1, long_term=False,
              wash_shares=1.0, disallowed=1.0, final=False),
-        dict(run_id="r1", realization_id=2, sid=1, lot_id=4, origin=4, sold=D3, shares=1.0,
+        dict(run_id="r1", realization_id=2, sid=1, lot_id=4, origin=4, kind="merger_boot", sold=D3,
+             shares=1.0,
              proceeds=9.0, basis=5.0, acquired=D1, holding_start=D1, long_term=False,
              wash_shares=0.0, disallowed=0.0, final=True),
+    ],
+    "dividend_income": [
+        dict(run_id="r1", income_id=0, sid=1, date=D1, shares=10.0, amount=2.5),
+        dict(run_id="r1", income_id=1, sid=2, date=D1, shares=4.0, amount=0.0),
     ],
 }  # fmt: skip
 
@@ -123,6 +129,15 @@ def test_every_table_is_well_formed_and_accepts_its_example(table):
     assert table.conform(df.reverse()).equals(df)
 
 
+def test_realization_kinds_match_the_ledger():
+    from openharvest.lots import Kind
+
+    assert set(schemas.REALIZATION_KINDS) == {k.value for k in Kind}
+    assert {"worthless", "delisting", "merger_cash", "return_of_capital"} <= set(
+        schemas.ACTION_KINDS
+    )
+
+
 def test_table_names_are_unique_and_all_have_examples():
     assert len(BY_NAME) == len(TABLES) and set(GOOD) == set(BY_NAME)
 
@@ -148,8 +163,13 @@ BAD = [
     ("price_daily", dict(close=float("nan")), "non-finite"),
     ("price_daily", dict(close=None), "nulls"),
     ("price_daily", dict(sid=None), "nulls"),
-    ("corporate_action", dict(cash=None), "cash distribution has a cash amount"),
+    ("corporate_action", dict(cash=None), "has a cash amount"),
     ("corporate_action", dict(kind="split"), "has a ratio"),
+    ("corporate_action", dict(kind="delisting", cash=None), "has a cash amount"),
+    ("corporate_action", dict(other_price=0.0), "below its bound"),
+    ("realization", dict(kind="gift"), "gift"),
+    ("dividend_income", dict(shares=0.0), "below its bound"),
+    ("dividend_income", dict(amount=-1.0), "below its bound"),
     ("corporate_action", dict(kind="merger_stock", ratio=1.0), "names the security received"),
     ("corporate_action", dict(ratio=0.0), "below its bound"),
     ("corporate_action", dict(basis_fraction=1.5), "at most one"),

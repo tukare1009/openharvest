@@ -16,6 +16,7 @@ Conventions used by every table:
 - Variances are annualized with 252 trading days.
 - A row dated ``t`` holds only what was public by the close of ``t``.
 - Key and sort columns are never null.
+- A corporate action takes effect on its ex-date before that day's trades.
 """
 
 from __future__ import annotations
@@ -184,6 +185,17 @@ ACTION_KINDS = (
     "spin_off",
     "ticker_change",
     "delisting",
+    "worthless",
+)
+# The same values as ``openharvest.lots.Kind``; a test keeps them in step.
+REALIZATION_KINDS = (
+    "sale",
+    "merger_cash",
+    "cash_in_lieu",
+    "delisting",
+    "worthless",
+    "return_of_capital",
+    "merger_boot",
 )
 RUN_STATUS = ("running", "done", "failed")
 
@@ -306,6 +318,15 @@ CORPORATE_ACTION = Table(
             nullable=True,
             min=0,
         ),
+        Column(
+            "other_price",
+            F64,
+            "USD value of one share of `other_sid` on the ex-date, for a merger paid "
+            "partly in cash or with cash in lieu; taken from prices when null.",
+            nullable=True,
+            min=0,
+            positive=True,
+        ),
         Column("source", STR, "Where the row came from."),
     ),
     key=("action_id",),
@@ -321,8 +342,8 @@ CORPORATE_ACTION = Table(
             ~C("kind").is_in(["split", "stock_dividend"]) | C("ratio").is_not_null(),
         ),
         Rule(
-            "a cash distribution has a cash amount",
-            ~C("kind").is_in(["cash_dividend", "return_of_capital", "merger_cash"])
+            "a cash distribution, cash merger or delisting has a cash amount",
+            ~C("kind").is_in(["cash_dividend", "return_of_capital", "merger_cash", "delisting"])
             | C("cash").is_not_null(),
         ),
         Rule(
@@ -497,6 +518,11 @@ LOT_SNAPSHOT = Table(
         Column("holding_start", DATE, "Date the holding period counts from."),
         Column("wash_adj", F64, "Wash-sale loss included in the basis, USD.", min=0),
         Column("is_replacement", BOOL, "The lot has already replaced shares sold at a loss."),
+        Column(
+            "wash_eligible",
+            BOOL,
+            "The shares were bought, so they can act as wash-sale replacement shares.",
+        ),
     ),
     key=("run_id", "date", "lot_id"),
     rules=(
@@ -516,13 +542,26 @@ REALIZATION = Table(
         Column("sid", SID, "Security id.", min=0),
         Column("lot_id", I64, "Lot sold from.", min=0),
         Column("origin", I64, "Id of the purchase the lot came from.", min=0),
+        Column("kind", STR, "What produced the row.", allowed=REALIZATION_KINDS),
         Column("sold", DATE, "Sale date."),
-        Column("shares", F64, "Shares sold.", min=0, positive=True),
+        Column(
+            "shares",
+            F64,
+            "Shares sold. For `return_of_capital` and `merger_boot` the shares stay "
+            "open and this is the number the cash was paid on.",
+            min=0,
+            positive=True,
+        ),
         Column("proceeds", F64, "USD received, net of fees.", min=0),
         Column("basis", F64, "Adjusted basis of the shares sold, USD.", min=0),
         Column("acquired", DATE, "Purchase date."),
         Column("holding_start", DATE, "Date the holding period counts from."),
-        Column("long_term", BOOL, "Held more than one year."),
+        Column(
+            "long_term",
+            BOOL,
+            "Held more than one year. Use this flag as stored: a worthless security "
+            "is judged at its year end, not on `sold`.",
+        ),
         Column("wash_shares", F64, "Shares whose loss was disallowed.", min=0),
         Column("disallowed", F64, "Loss disallowed as a wash sale, USD.", min=0),
         Column("final", BOOL, "The wash-sale window had closed when this row was written."),
@@ -536,6 +575,20 @@ REALIZATION = Table(
             C("disallowed") <= pl.max_horizontal(C("basis") - C("proceeds"), pl.lit(0.0)) + 1e-9,
         ),
     ),
+)
+
+DIVIDEND_INCOME = Table(
+    "dividend_income",
+    "Cash dividends a run received. Whether a dividend is qualified is not decided here.",
+    (
+        Column("run_id", STR, "Id of the run."),
+        Column("income_id", I64, "Id of the payment within the run.", min=0),
+        Column("sid", SID, "Security id.", min=0),
+        Column("date", DATE, "Ex-dividend date."),
+        Column("shares", F64, "Shares the dividend was paid on.", min=0, positive=True),
+        Column("amount", F64, "USD received.", min=0),
+    ),
+    key=("run_id", "income_id"),
 )
 
 TABLES: tuple[Table, ...] = (
@@ -553,6 +606,7 @@ TABLES: tuple[Table, ...] = (
     TRADE,
     LOT_SNAPSHOT,
     REALIZATION,
+    DIVIDEND_INCOME,
 )
 
 
@@ -581,6 +635,7 @@ def to_markdown() -> str:
         "- Returns are simple returns. Weights are fractions that sum to one.",
         "- Variances are annualized with 252 trading days.",
         "- A row dated `t` holds only what was public by the close of `t`.",
+        "- A corporate action takes effect on its ex-date before that day's trades.",
         "- Rows are sorted by the key unless a sort order is given. Key and sort",
         "  columns are never null.",
         "- Numbers are finite. Bounds and the extra checks listed under a table are",

@@ -16,6 +16,7 @@ code when it is written and when it is read.
 - Returns are simple returns. Weights are fractions that sum to one.
 - Variances are annualized with 252 trading days.
 - A row dated `t` holds only what was public by the close of `t`.
+- A corporate action takes effect on its ex-date before that day's trades.
 - Rows are sorted by the key unless a sort order is given. Key and sort
   columns are never null.
 - Numbers are finite. Bounds and the extra checks listed under a table are
@@ -103,11 +104,12 @@ Sorted by: `sid`, `ex_date`, `action_id`.
 | `sid` | int32 | no | Security the action applies to. At least 0. |
 | `ex_date` | date | no | First day the price reflects the action. |
 | `pay_date` | date | yes | Day cash or shares arrive, when known. |
-| `kind` | string | no | Type of action. One of: `split`, `cash_dividend`, `stock_dividend`, `return_of_capital`, `merger_cash`, `merger_stock`, `spin_off`, `ticker_change`, `delisting`. |
+| `kind` | string | no | Type of action. One of: `split`, `cash_dividend`, `stock_dividend`, `return_of_capital`, `merger_cash`, `merger_stock`, `spin_off`, `ticker_change`, `delisting`, `worthless`. |
 | `ratio` | float64 | yes | New shares per old share (of `other_sid` for mergers and spin-offs). Above 0. |
 | `cash` | float64 | yes | USD per old share, where it applies. At least 0. |
 | `other_sid` | int32 | yes | Security received, for mergers and spin-offs. At least 0. |
 | `basis_fraction` | float64 | yes | Share of the old basis that moves to `other_sid` in a spin-off. At least 0. |
+| `other_price` | float64 | yes | USD value of one share of `other_sid` on the ex-date, for a merger paid partly in cash or with cash in lieu; taken from prices when null. Above 0. |
 | `source` | string | no | Where the row came from. |
 
 Also checked:
@@ -115,7 +117,7 @@ Also checked:
 - basis_fraction is at most one.
 - pay_date is not before ex_date minus 60 days.
 - a split or stock dividend has a ratio.
-- a cash distribution has a cash amount.
+- a cash distribution, cash merger or delisting has a cash amount.
 - a stock merger or spin-off names the security received and a ratio.
 
 ## fundamental_pit
@@ -286,6 +288,7 @@ Key: `run_id`, `date`, `lot_id`.
 | `holding_start` | date | no | Date the holding period counts from. |
 | `wash_adj` | float64 | no | Wash-sale loss included in the basis, USD. At least 0. |
 | `is_replacement` | bool | no | The lot has already replaced shares sold at a loss. |
+| `wash_eligible` | bool | no | The shares were bought, so they can act as wash-sale replacement shares. |
 
 Also checked:
 
@@ -305,13 +308,14 @@ Key: `run_id`, `realization_id`.
 | `sid` | int32 | no | Security id. At least 0. |
 | `lot_id` | int64 | no | Lot sold from. At least 0. |
 | `origin` | int64 | no | Id of the purchase the lot came from. At least 0. |
+| `kind` | string | no | What produced the row. One of: `sale`, `merger_cash`, `cash_in_lieu`, `delisting`, `worthless`, `return_of_capital`, `merger_boot`. |
 | `sold` | date | no | Sale date. |
-| `shares` | float64 | no | Shares sold. Above 0. |
+| `shares` | float64 | no | Shares sold. For `return_of_capital` and `merger_boot` the shares stay open and this is the number the cash was paid on. Above 0. |
 | `proceeds` | float64 | no | USD received, net of fees. At least 0. |
 | `basis` | float64 | no | Adjusted basis of the shares sold, USD. At least 0. |
 | `acquired` | date | no | Purchase date. |
 | `holding_start` | date | no | Date the holding period counts from. |
-| `long_term` | bool | no | Held more than one year. |
+| `long_term` | bool | no | Held more than one year. Use this flag as stored: a worthless security is judged at its year end, not on `sold`. |
 | `wash_shares` | float64 | no | Shares whose loss was disallowed. At least 0. |
 | `disallowed` | float64 | no | Loss disallowed as a wash sale, USD. At least 0. |
 | `final` | bool | no | The wash-sale window had closed when this row was written. |
@@ -321,3 +325,18 @@ Also checked:
 - acquired is not after sold.
 - wash_shares is at most shares.
 - only a loss can be disallowed, and no more than the loss.
+
+## dividend_income
+
+Cash dividends a run received. Whether a dividend is qualified is not decided here.
+
+Key: `run_id`, `income_id`.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `run_id` | string | no | Id of the run. |
+| `income_id` | int64 | no | Id of the payment within the run. At least 0. |
+| `sid` | int32 | no | Security id. At least 0. |
+| `date` | date | no | Ex-dividend date. |
+| `shares` | float64 | no | Shares the dividend was paid on. Above 0. |
+| `amount` | float64 | no | USD received. At least 0. |
