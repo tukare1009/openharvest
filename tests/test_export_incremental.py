@@ -8,6 +8,7 @@ event streams, on the event's day and on other days.
 
 from __future__ import annotations
 
+import copy
 from datetime import date, timedelta
 from fractions import Fraction
 
@@ -256,3 +257,13 @@ def test_the_universe_may_change_between_exports():
     ledger.buy("B", START, 4, 10)
     assert export_lots(ledger, ["A", "B"], START).stock.tolist() == [0, 1]
     assert export_lots(ledger, ["C", "B", "A"], START).stock.tolist() == [2, 1]
+
+
+def test_a_copied_ledger_exports_on_its_own():
+    ledger = Ledger()
+    ledger.buy("A", START, 3, 10)
+    export_lots(ledger, ["A"], START)
+    twin = copy.deepcopy(ledger)
+    twin.sell("A", START + timedelta(days=1), 1, 10)
+    assert export_lots(twin, ["A"], START + timedelta(days=1)).shares.tolist() == [2.0]
+    assert export_lots(ledger, ["A"], START + timedelta(days=1)).shares.tolist() == [3.0]
