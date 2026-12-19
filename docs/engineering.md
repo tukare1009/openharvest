@@ -96,6 +96,40 @@ How the memory targets are met:
 | Study | A killed study resumes; finished runs are not repeated |
 | Pipelines | Every stage can be re-run with the same result; partial output is never left looking complete |
 
+## Measured baselines
+
+Taken 2026-12-18 on the reference machine (16 logical cores, Windows 11,
+Python 3.12) with `uv run python -m benchmarks.run`. Best of three; memory is
+Python and numpy allocations only.
+
+| Scenario | Time | Rate | Peak memory |
+|---|---|---|---|
+| 15-year weekly synthetic pipeline, 500 stocks, stand-in optimizer | 20.3 s | 37 steps/s | 58 MB |
+| Export 2,500 open lots to arrays | 5.4 ms each | | 4 MB |
+| Ledger stress: 50,000 random buys and partial sales, 50 symbols | 32.5 s | 1,540 events/s | 402 MB |
+| Generate a 15-year, 500-stock synthetic market | 0.07 s | | 58 MB |
+| Forecast tracking error, 500 stocks, factor form | 6 µs each | | under 1 MB |
+
+What the baselines say:
+
+- **The exact ledger is not the bottleneck in a backtest.** In the 15-year
+  pipeline its buys and sells take about 5 s in total. No fixed-point fast
+  path is planned unless a later profile changes this.
+- **Exporting lots to arrays is.** It was over 90% of pipeline time. Removing
+  per-lot copies cut the run from 39.2 s to 20.3 s; what remains is converting
+  every open lot from exact numbers to floats at each step. The stand-in
+  optimizer leaves about 29,000 open lots after 15 years, far more than a real
+  one should, so this is a stress case. M2 makes the export incremental
+  (convert a lot once, update only what changed) and re-measures.
+- **The ledger stress case is pathological on purpose.** 92% of its sales are
+  wash sales, and each one splits lots into smaller pieces: 20,000 events
+  leave about 167,000 sale records. Time grows faster than linearly and memory
+  reaches 400 MB. A real strategy avoids wash sales, so this bounds the worst
+  case; M2 decides whether fragment merging is worth building.
+- **Risk evaluation in factor form is free** at this size.
+- At 20 s before any optimizer, a 3-minute backtest leaves about 200 ms per
+  weekly solve. That is the number the optimizer budget has to respect.
+
 ## Correctness practices
 
 - **Tests in layers.** Unit and worked examples; property tests; differential
@@ -162,12 +196,13 @@ pull request or the benchmark output.
 
 | Component | Correct | Measured | Optimized | Hardened | Reviewed |
 |---|---|---|---|---|---|
-| Ledger core | 2026-12-11 | | | | |
+| Ledger core | 2026-12-11 | 2026-12-18 | | | |
 | Ledger corporate actions | | | | | |
 | Collector | 2026-12-11 | | | | |
 | Security master | | | | | |
 | Prices | | | | | |
 | Fundamentals | | | | | |
+| Contracts and seams | 2026-12-18 | 2026-12-18 | | | |
 | Index | | | | | |
 | Risk model | | | | | |
 | Optimizer | | | | | |

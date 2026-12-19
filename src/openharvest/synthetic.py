@@ -12,20 +12,54 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 import numpy as np
+from numpy.typing import NDArray
+
+from .interfaces import FactorRisk
 
 
 @dataclass(frozen=True)
 class SyntheticMarket:
+    """Prices plus the factor structure that generated them.
+
+    It is both a ``MarketData`` and a ``RiskSource``: :meth:`risk` returns the
+    true covariance, so a risk model can be tested against a known answer.
+    """
+
     dates: list[date]
     symbols: list[str]
-    sectors: np.ndarray  # sector number of each stock
-    prices: np.ndarray  # shape (days, stocks)
-    shares: np.ndarray  # shares outstanding per stock, constant
+    sectors: NDArray[np.int64]  # sector number of each stock
+    prices: NDArray[np.float64]  # shape (days, stocks)
+    shares: NDArray[np.float64]  # shares outstanding per stock, constant
+    beta: NDArray[np.float64]  # exposure of each stock to the market factor
+    stock_vol: NDArray[np.float64]  # annual stock-only volatility
+    market_vol: float
+    sector_vol: float
+    n_sectors: int
 
-    def weights(self, day: int) -> np.ndarray:
+    def weights(self, day: int) -> NDArray[np.float64]:
         """Cap weights on the given day index."""
         cap = self.prices[day] * self.shares
-        return cap / cap.sum()
+        out: NDArray[np.float64] = cap / cap.sum()
+        return out
+
+    def risk(self, day: int) -> FactorRisk:
+        """The true annualized covariance of log returns, in factor form.
+
+        It does not change over time; ``day`` only dates it.
+        """
+        n = len(self.symbols)
+        x = np.zeros((n, 1 + self.n_sectors))
+        x[:, 0] = self.beta
+        x[np.arange(n), 1 + self.sectors] = 1.0
+        var = np.full(1 + self.n_sectors, self.sector_vol**2)
+        var[0] = self.market_vol**2
+        return FactorRisk(
+            as_of=self.dates[day],
+            factors=("market", *(f"sector_{i}" for i in range(self.n_sectors))),
+            exposures=x,
+            factor_cov=np.diag(var),
+            specific_var=self.stock_vol**2,
+        )
 
 
 def business_days(start: date, n: int) -> list[date]:
@@ -72,4 +106,9 @@ def make_market(
         sectors=sectors,
         prices=np.round(prices, 2),
         shares=cap / start_price,
+        beta=beta,
+        stock_vol=idio,
+        market_vol=market_vol,
+        sector_vol=sector_vol,
+        n_sectors=n_sectors,
     )

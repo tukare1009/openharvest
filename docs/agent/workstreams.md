@@ -21,9 +21,9 @@ A session edits only its own paths. Anything else is a request to the lead.
 
 | Stream | Owns | Milestones |
 |---|---|---|
-| lead | `src/openharvest/schemas.py`, `pyproject.toml`, `uv.lock`, `.github/`, `benchmarks/` harness, `CLAUDE.md`, `docs/plan.md`, `docs/contracts.md`, `docs/engineering.md`, `docs/agent/` | M0, M9 |
+| lead | `src/openharvest/schemas.py`, `src/openharvest/interfaces.py`, `src/openharvest/smoke.py`, `pyproject.toml`, `uv.lock`, `.github/`, `benchmarks/` harness, `CLAUDE.md`, `docs/plan.md`, `docs/contracts.md`, `docs/engineering.md`, `docs/agent/` | M0, M9 |
 | data | `src/openharvest/data/`, `src/openharvest/collect.py`, `scripts/`, `docs/data.md`, their tests | M1, M3 |
-| engine | `ledger.py`, `lots.py`, `tax.py`, `selection.py`, `synthetic.py`, `tests/reference.py`, `docs/tax-rules.md`, their tests | M2 |
+| engine | `ledger.py`, `lots.py`, `tax.py`, `selection.py`, `lotbook.py`, `synthetic.py`, `tests/reference.py`, `docs/tax-rules.md`, their tests | M2 |
 | risk | `src/openharvest/risk/`, its tests and benchmarks | M4 |
 | optimize | `src/openharvest/optimize/`, its tests and benchmarks | M5 |
 | sim | `src/openharvest/backtest/`, `src/openharvest/study/`, their tests and benchmarks | M6, M8 |

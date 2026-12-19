@@ -96,7 +96,8 @@ def http_get(url: str) -> bytes:
         agent = require("OPENHARVEST_SEC_UA")
     request = urllib.request.Request(url, headers={"User-Agent": agent})
     with urllib.request.urlopen(request, timeout=120) as response:
-        return response.read()
+        body: bytes = response.read()
+        return body
 
 
 def snapshot(
@@ -106,16 +107,20 @@ def snapshot(
     sources: list[Source] | None = None,
     fetch: Fetch = http_get,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
-) -> list[dict]:
+) -> list[dict[str, object]]:
     """Fetch every source once for ``day``. Returns the manifest records written.
 
     One source failing does not stop the others; the failure is recorded.
     """
     root.mkdir(parents=True, exist_ok=True)
-    records: list[dict] = []
+    records: list[dict[str, object]] = []
     for source in sources if sources is not None else SOURCES:
         target = root / source.name / f"{day.year}" / f"{day.isoformat()}_{source.filename}"
-        record = {"day": day.isoformat(), "source": source.name, "url": source.url}
+        record: dict[str, object] = {
+            "day": day.isoformat(),
+            "source": source.name,
+            "url": source.url,
+        }
         if target.exists():
             continue
         try:

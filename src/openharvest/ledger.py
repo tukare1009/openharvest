@@ -9,7 +9,7 @@ The rules it models, and the simplifications, are written up in
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import date, datetime, timedelta
 from fractions import Fraction
 
@@ -202,6 +202,14 @@ class Ledger:
         """Copies of the open lots, in acquisition order within each symbol."""
         names = [symbol] if symbol is not None else list(self._lots)
         return [copy.copy(lot) for s in names for lot in self._lots.get(s, [])]
+
+    def iter_lots(self) -> Iterator[Lot]:
+        """The open lots themselves, not copies, for read-only bulk export.
+
+        Do not modify what this yields; use :meth:`lots` when in doubt.
+        """
+        for lots in self._lots.values():
+            yield from lots
 
     def position(self, symbol: str) -> Fraction:
         return sum((lot.qty for lot in self._lots.get(symbol, [])), ZERO)

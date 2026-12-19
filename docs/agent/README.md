@@ -8,5 +8,5 @@ One topic per note. Edit in place when facts change.
 - [workstreams.md](workstreams.md): streams, file ownership, merging and concurrency for multi-session work
 
 Reader-facing docs live one level up: [design](../design.md),
-[data](../data.md), [plan](../plan.md), [engineering standard](../engineering.md),
+[data](../data.md), [contracts](../contracts.md), [plan](../plan.md), [engineering standard](../engineering.md),
 [front end](../ui.md), [tax rules](../tax-rules.md).

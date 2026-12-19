@@ -1,0 +1,151 @@
+"""The whole pipeline on the synthetic market, with a stand-in optimizer.
+
+This is the end-to-end run kept alive in CI. Every seam in
+``interfaces.py`` is exercised: market data and the true risk model come from
+``synthetic``, lots from the ledger, trades from a threshold rule that stands
+in for the real optimizer, and the trades go back into the ledger. Checks that
+must hold in any backtest are asserted at every step.
+
+    uv run python -m openharvest.smoke
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+
+import numpy as np
+
+from .interfaces import FactorRisk, Floats, LotBook, TradeList
+from .ledger import Ledger
+from .lotbook import apply_trades, export_lots
+from .synthetic import make_market
+from .tax import TaxRates
+
+
+@dataclass(frozen=True)
+class ThresholdOptimizer:
+    """Sell lots down more than ``threshold``; spend cash toward index weights.
+
+    A loss is not sold when recent purchases would make it a wash sale, and a
+    stock is not bought when that would disallow a recent loss or when it was
+    just sold. So nothing it does is ever disallowed.
+    """
+
+    threshold: float = 0.10
+    rates: TaxRates = TaxRates()
+
+    def propose(
+        self,
+        *,
+        book: LotBook,
+        risk: FactorRisk,
+        target: Floats,
+        prices: Floats,
+        cash: float,
+    ) -> TradeList:
+        gain = book.unrealized(prices)
+        clean = book.recent_purchases[book.stock] == 0
+        sell = (gain < -self.threshold * book.basis) & clean
+        sells = np.where(sell, book.shares, 0.0)
+        rate = np.where(book.long_term, float(self.rates.long_term), float(self.rates.short_term))
+        tax = float((gain * rate)[sell].sum())
+
+        n = len(book.symbols)
+        sold = np.zeros(n, dtype=np.bool_)
+        sold[book.stock[sell]] = True
+        after = book.position() - np.bincount(book.stock, weights=sells, minlength=n)
+        budget = cash + float((sells * prices[book.stock]).sum())
+        value = float(after @ prices) + budget
+        want = np.where(
+            book.buy_blocked | sold, 0.0, np.maximum(target * value - after * prices, 0)
+        )
+        spend = want * min(1.0, budget * (1 - 1e-9) / want.sum()) if want.sum() > 0 else want
+        buys = spend / prices
+
+        held = (after + buys) * prices
+        te = risk.tracking_error(held / value, target)
+        return TradeList(on=book.on, buys=buys, sells=sells, predicted_tax=tax, predicted_te=te)
+
+
+@dataclass(frozen=True)
+class SmokeResult:
+    ledger: Ledger
+    cash: Fraction
+    value: float
+    index_value: float
+    steps: int
+    events: int
+    predicted_tax: float
+    booked_tax: float
+    mean_te: float
+
+
+def run(
+    n_stocks: int = 100,
+    n_days: int = 756,
+    *,
+    seed: int = 0,
+    step: int = 5,
+    start_cash: int = 1_000_000,
+    threshold: float = 0.10,
+) -> SmokeResult:
+    market = make_market(n_stocks, n_days, seed=seed)
+    optimizer = ThresholdOptimizer(threshold)
+    ledger = Ledger()
+    cash = Fraction(start_cash)
+    predicted = 0.0
+    te: list[float] = []
+    steps = 0
+    for day in range(0, n_days, step):
+        prices = market.prices[day]
+        book = export_lots(ledger, market.symbols, market.dates[day])
+        trades = optimizer.propose(
+            book=book,
+            risk=market.risk(day),
+            target=market.weights(day),
+            prices=prices,
+            cash=float(cash),
+        )
+        cash += apply_trades(ledger, book, trades, prices)
+        predicted += trades.predicted_tax
+        te.append(trades.predicted_te)
+        steps += 1
+        if cash < 0:
+            raise AssertionError(f"cash went negative on {market.dates[day]}")
+        if cash != start_cash - ledger.cost_paid + ledger.proceeds_received:
+            raise AssertionError("cash is not conserved")
+
+    reals = ledger.realizations
+    rates = optimizer.rates
+    booked = float(
+        sum(r.recognized * (rates.long_term if r.long_term else rates.short_term) for r in reals)
+    )
+    last = market.prices[-1]
+    final = export_lots(ledger, market.symbols, market.dates[-1])
+    held = float(final.position() @ last)
+    index_value = float(market.weights(0) @ (last / market.prices[0])) * start_cash
+    return SmokeResult(
+        ledger=ledger,
+        cash=cash,
+        value=float(cash) + held,
+        index_value=index_value,
+        steps=steps,
+        events=len(reals) + final.n_lots,
+        predicted_tax=predicted,
+        booked_tax=booked,
+        mean_te=float(np.mean(te)),
+    )
+
+
+def main() -> None:
+    out = run()
+    print(f"steps {out.steps}, lots and sales booked {out.events}")
+    print(f"value ${out.value:,.0f} against index ${out.index_value:,.0f}")
+    print(f"tax predicted ${out.predicted_tax:,.2f}, booked ${out.booked_tax:,.2f}")
+    print(f"mean forecast tracking error {out.mean_te:.2%}")
+    print("Synthetic prices: these numbers show the mechanics only.")
+
+
+if __name__ == "__main__":
+    main()
