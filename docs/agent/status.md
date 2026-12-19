@@ -34,13 +34,27 @@ protection on `main` (see Gotchas).
 ## Open questions for the owner
 
 - Backup location for `data/collected/` (see `collector.md`).
-- Whether to pay for a price plan for a month or two. The free tier's symbol
-  cap is unverified and is the main schedule risk.
+- Whether to pay for a price plan. Less urgent than thought: see the limits
+  under "Price-source limits" below.
 - Settled 2026-12-11: one agent at a time plus the lead.
 - Sign-off on the UI design brief once it exists.
 - GitHub remote: private at github.com/tukare1009/openharvest (created 2026-12-11).
   Stays private until the owner confirms the policy check. Going public shows
   the full commit history and dates.
+
+## Price-source limits
+
+The owner read these off his Tiingo account page on 2026-12-18 (free tier):
+50 requests an hour, 1,000 a day, 2.00 GB of bandwidth (period not stated,
+assume monthly). The page shows no cap on distinct symbols; an earlier
+recollection of 500 a month is unconfirmed, so the backfill must detect a
+refusal and stop cleanly rather than assume either way.
+
+What follows: one request returns a symbol's whole history, so request count
+allows about 1,000 symbols a day. Bandwidth binds first. Ask for CSV, only
+the columns needed, compressed, and measure bytes per symbol on the first few
+before planning the rest. Index members first. The nightly ticker-list
+snapshot (about 0.8 MB) also counts against the 2 GB.
 
 ## Gotchas
 

@@ -61,6 +61,10 @@ has one writer.
   stream session or one review session, never both, and no parallel
   subagents inside a session. Only the owner changes this.
 - The lead waits for the running session to finish before starting the next.
+- Every subagent or stream is started on the Fable model, set explicitly
+  (owner, 2026-12-18). Never rely on the default.
+- If the app refuses to start a separate session, a stream runs as a subagent
+  in its own worktree. The rules here apply unchanged.
 - If a task needs files from two streams, the lead splits it or does it
   between streams.
 - Long downloads and study runs go in the background of the session that owns
