@@ -2,15 +2,19 @@
 
 ``export_from_scratch`` reads only the ledger's public copies (``lots`` and
 ``realizations``) and converts every lot each time. The real export keeps
-derived arrays between calls. They are compared after every event of random
-event streams, on the event's day and on other days.
+derived arrays between calls. They are compared on random event streams after
+about one event in four, as a backtest books many events between exports, and
+for several universes and symbol orders; a few directed cases cover what
+changes between two exports.
 """
 
 from __future__ import annotations
 
 import copy
+import pickle
 from datetime import date, timedelta
 from fractions import Fraction
+from fractions import Fraction as F
 
 import numpy as np
 import pytest
@@ -24,6 +28,7 @@ from openharvest.lots import one_year_after
 
 START = date(2019, 1, 2)
 UNIVERSE = ["D", "B", "A", "C", "E"]  # deliberately not the order of first purchase
+UNIVERSES = [UNIVERSE, sorted(UNIVERSE), ["Z", "E", "C", "A", "Y", "B", "D"]]
 GROUPS = {"A": "AB", "B": "AB"}
 WINDOW = timedelta(days=30)
 
@@ -173,14 +178,25 @@ def apply(ledger: Ledger, on: date, ev: tuple, aim: int) -> None:
         ledger.worthless(symbol, on)
 
 
-@settings(max_examples=600, deadline=None)
-@given(st.lists(st.tuples(gaps, event, look, st.integers(0, 7)), max_size=30), st.booleans())
-def test_incremental_export_equals_a_rebuild_after_every_event(steps, grouped):
+step = st.tuples(
+    gaps,
+    event,
+    look,
+    st.integers(0, 7),  # mostly: act on a security that is held
+    st.integers(0, 3),  # export after this event when zero
+    st.sampled_from(UNIVERSES),
+)
+
+
+@settings(max_examples=350, deadline=None)
+@given(st.lists(step, min_size=8, max_size=40), st.booleans())
+def test_incremental_export_equals_a_rebuild_whenever_it_is_taken(steps, grouped):
     key = identical if grouped else str
     ledger = Ledger(identical=key)
     today = START
     accepted = 0
-    for gap, ev, ahead, aim in steps:
+    last = len(steps) - 1
+    for n, (gap, ev, ahead, aim, skip, universe) in enumerate(steps):
         today += timedelta(days=gap)
         before = ledger.version
         try:
@@ -190,14 +206,16 @@ def test_incremental_export_equals_a_rebuild_after_every_event(steps, grouped):
         else:
             accepted += ledger.version - before
             assert ledger.version - before in (0, 1)
+        if skip and n != last:
+            continue  # several events pile up before the next export
         for on in (today, today + timedelta(days=ahead)):
             if ledger.as_of is not None and on < ledger.as_of:
                 # The ledger keeps no history, so it must refuse rather than guess.
                 with pytest.raises(ValueError, match="cannot export"):
-                    export_lots(ledger, UNIVERSE, on)
+                    export_lots(ledger, universe, on)
                 continue
-            fast = export_lots(ledger, UNIVERSE, on)
-            assert_same_book(fast, export_from_scratch(ledger, UNIVERSE, on, key))
+            fast = export_lots(ledger, universe, on)
+            assert_same_book(fast, export_from_scratch(ledger, universe, on, key))
     assert ledger.version == accepted
 
 
@@ -213,6 +231,83 @@ def test_a_wash_sale_matched_in_another_symbol_of_the_group_is_exported():
     assert_same_book(after, export_from_scratch(ledger, UNIVERSE, on, identical))
     assert sorted(after.basis.tolist()) == [42.0, 44.0, 60.0]
     assert after.is_replacement.sum() == 1
+
+
+def test_a_symbol_merged_away_and_bought_again_between_two_exports():
+    ledger = Ledger()
+    ledger.buy("A", START, 20, 10)
+    ledger.buy("B", START, 10, 10)
+    assert export_lots(ledger, UNIVERSE, START).shares.tolist() == [20.0, 10.0]
+    # Between this export and the next, A's lots leave for B and A is bought
+    # again: A's old rows must not be taken for the start of its new ones.
+    on = START + timedelta(days=5)
+    ledger.stock_merger("A", on, "B", F(1, 2))
+    ledger.buy("A", on, 7, 10)
+    book = export_lots(ledger, UNIVERSE, on)
+    assert_same_book(book, export_from_scratch(ledger, UNIVERSE, on, str))
+    assert book.shares.tolist() == [10.0, 10.0, 7.0]
+    assert [book.symbols[i] for i in book.stock] == ["B", "B", "A"]
+    assert book.wash_eligible.tolist() == [True, False, True]  # B's own lot, the arrivals, new A
+
+
+def test_a_symbol_renamed_away_and_reused_between_two_exports():
+    ledger = Ledger()
+    ledger.buy("A", START, 20, 10)
+    export_lots(ledger, UNIVERSE, START)
+    on = START + timedelta(days=5)
+    ledger.rename("A", on, "C")
+    ledger.buy("A", on, 7, 12)
+    book = export_lots(ledger, UNIVERSE, on)
+    assert_same_book(book, export_from_scratch(ledger, UNIVERSE, on, str))
+    assert sorted(zip(book.shares.tolist(), book.basis.tolist(), strict=True)) == [
+        (7.0, 84.0),
+        (20.0, 200.0),
+    ]
+
+
+def test_lots_changed_and_then_added_between_two_exports():
+    ledger = Ledger()
+    ledger.buy("A", START, 20, 10)
+    ledger.buy("A", START, 5, 10)
+    export_lots(ledger, UNIVERSE, START)
+    on = START + timedelta(days=5)
+    ledger.split("A", on, 2)  # rewrites the lots already exported ...
+    ledger.buy("A", on, 3, 5)  # ... and the last event before the export only adds one
+    book = export_lots(ledger, UNIVERSE, on)
+    assert_same_book(book, export_from_scratch(ledger, UNIVERSE, on, str))
+    assert book.shares.tolist() == [40.0, 10.0, 3.0]
+
+
+def test_a_pickled_ledger_carries_on_exactly_like_the_original():
+    ledger = Ledger()
+    ledger.buy("A", START, 20, 10)
+    ledger.buy("B", START, 10, 10)
+    ledger.dividend("A", START + timedelta(days=1), 1)
+    ledger.sell("A", START + timedelta(days=40), 8, 6)  # a loss waiting for a replacement
+    export_lots(ledger, UNIVERSE, START + timedelta(days=40))
+    twin = pickle.loads(pickle.dumps(ledger))
+    assert twin.buy_blocked_until("A", START + timedelta(days=41)) == START + timedelta(days=70)
+
+    on = START + timedelta(days=45)
+    for led in (ledger, twin):
+        led.buy("A", on, 5, 6)  # replaces 5 of the 8 loss shares
+        led.split("A", on, 3)  # restates the 3 still unmatched
+        led.buy("A", on, 20, 2)  # replaces those and more
+        led.stock_merger("B", on, "A", F(1, 3), cash_in_lieu=5)
+    assert_same_book(export_lots(twin, UNIVERSE, on), export_lots(ledger, UNIVERSE, on))
+    assert_same_book(export_lots(twin, UNIVERSE, on), export_from_scratch(twin, UNIVERSE, on, str))
+    assert [vars_of(r) for r in twin.realizations] == [vars_of(r) for r in ledger.realizations]
+    assert twin.realizations[0].disallowed == 32  # the whole loss, matched after the pickle
+    assert (twin.version, twin.cost_paid, twin.proceeds_received, twin.income_received) == (
+        ledger.version,
+        ledger.cost_paid,
+        ledger.proceeds_received,
+        ledger.income_received,
+    )
+
+
+def vars_of(r):
+    return (r.id, r.symbol, r.qty, r.proceeds, r.basis, r.wash_qty, r.disallowed, r.kind, r.sold)
 
 
 def test_queries_about_a_day_before_the_last_event_are_refused():

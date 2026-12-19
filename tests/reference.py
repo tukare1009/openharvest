@@ -58,7 +58,7 @@ class ReferenceLedger:
     def open(self, symbol: str) -> list[Share]:
         return [s for s in self.shares if s.symbol == symbol]
 
-    def _waiting(self, symbol: str, on: date) -> list[SoldShare]:
+    def waiting(self, symbol: str, on: date) -> list[SoldShare]:
         """Losses on ``symbol`` that a purchase on ``on`` would still disallow."""
         return [
             s
@@ -88,7 +88,7 @@ class ReferenceLedger:
         cost = price + fees / qty
         self.cash -= qty * price + fees
         new = [Share(symbol, cost, on, on, self._origin) for _ in range(qty)]
-        for loss, share in zip(self._waiting(symbol, on), new, strict=False):
+        for loss, share in zip(self.waiting(symbol, on), new, strict=False):
             self._wash(loss, share)
         self.shares.extend(new)
 
@@ -143,7 +143,7 @@ class ReferenceLedger:
                 continue
             restated.extend(replace(s, cost=s.cost / ratio) for _ in range(ratio))
         self.shares = restated
-        waiting = {id(s) for s in self._waiting(symbol, on)}
+        waiting = {id(s) for s in self.waiting(symbol, on)}
         sold: list[SoldShare] = []
         for s in self.sold:
             if id(s) in waiting:
@@ -252,7 +252,7 @@ class ReferenceLedger:
         self._arrive(child, arriving)
 
     def can_rename(self, new: str, on: date) -> bool:
-        return not self.open(new) and not self._waiting(new, on)
+        return not self.open(new) and not self.waiting(new, on)
 
     def rename(self, symbol: str, on: date, new: str) -> None:
         """The same security under a new name: everything about it follows."""
