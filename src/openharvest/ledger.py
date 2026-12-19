@@ -438,11 +438,18 @@ class Ledger:
         """Copies of every cash dividend, in the order they were paid."""
         return [copy.copy(i) for i in self._income]
 
+    @property
+    def as_of(self) -> date | None:
+        """Date of the last accepted event. The ledger cannot answer for an earlier day."""
+        return self._clock
+
     def buy_blocked_until(self, symbol: str, on: date) -> date | None:
         """Last day on which buying would turn a recent loss into a wash sale.
 
-        ``None`` means a purchase on ``on`` is clean.
+        ``None`` means a purchase on ``on`` is clean. ``on`` must not be before
+        the last event: losses whose window has closed are forgotten.
         """
+        self._check_date(on)
         # Loss sales are kept in sale order, so the newest one that still has
         # unmatched shares sets the date and older ones need not be read.
         for real in reversed(self._pending.get(self._identical(symbol), ())):
@@ -457,8 +464,9 @@ class Ledger:
         """Open shares bought in the last 30 days that could act as replacements.
 
         A loss sold on ``on`` from an earlier purchase is disallowed up to this
-        many shares.
+        many shares. ``on`` must not be before the last event.
         """
+        self._check_date(on)
         key = self._identical(symbol)
         return sum((lot.qty for lot in self._recent_lots(key, on, exclude_origin=None)), ZERO)
 
@@ -489,7 +497,7 @@ class Ledger:
         if not isinstance(on, date) or isinstance(on, datetime):
             raise LedgerError("dates must be datetime.date")
         if self._clock is not None and on < self._clock:
-            raise LedgerError(f"events must be in date order: {on} is before {self._clock}")
+            raise LedgerError(f"{on} is before the last event, {self._clock}: dates go forward")
 
     def _close(
         self,
@@ -674,12 +682,7 @@ class Ledger:
             for lot in reversed(self._lots.get(s, ())):
                 if lot.acquired < first:
                     break
-                if (
-                    lot.acquired <= on
-                    and lot.wash_eligible
-                    and not lot.is_replacement
-                    and lot.origin != exclude_origin
-                ):
+                if lot.wash_eligible and not lot.is_replacement and lot.origin != exclude_origin:
                     tail.append(lot)
             found.extend(reversed(tail))
         found.sort(key=lambda lot: lot.acquired)

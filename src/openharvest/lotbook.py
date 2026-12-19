@@ -104,8 +104,11 @@ def export_lots(ledger: Ledger, symbols: Sequence[str], on: date) -> LotBook:
 
     Lots are in the ledger's order: symbols as first bought, then acquisition
     order. The work is proportional to what changed since the last export of
-    this ledger, not to the number of open lots.
+    this ledger, not to the number of open lots. ``on`` must not be before the
+    ledger's last event: the ledger holds the present, not its history.
     """
+    if ledger.as_of is not None and on < ledger.as_of:
+        raise ValueError(f"cannot export lots as of {on}: the ledger is at {ledger.as_of}")
     index = {s: i for i, s in enumerate(symbols)}
     blocks = _BLOCKS.setdefault(ledger, {})
     current: dict[str, _Block] = {}

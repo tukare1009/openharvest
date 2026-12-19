@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from fractions import Fraction
 
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from openharvest import Ledger, LedgerError, Method, summarize, tax_netted, tax_unlimited
@@ -453,8 +453,12 @@ def test_wash_rule_only_defers_under_every_event(sequence):
             == plain.proceeds_received + plain.capital_returned
         )
 
-    washed, _ = play(sequence, fifo=True)
-    plain, _ = play(sequence, fifo=True, wash_sales=False)
+    washed, books = play(sequence, fifo=True)
+    plain, plain_books = play(sequence, fifo=True, wash_sales=False)
+    # A ticker change onto a symbol with a loss still inside its window is
+    # refused, and only the ledger with the rule knows about such a loss. The
+    # two then hold different things and there is nothing to compare.
+    assume(books.shares == plain_books.shares)
     compare([washed, plain])
 
 

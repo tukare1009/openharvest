@@ -491,3 +491,16 @@ def test_every_accepted_event_counts_once():
     led.buy("W", day(6), 1, 1)
     led.worthless("W", day(6))
     assert led.version == 12 and led.symbols() == []
+
+
+def test_a_split_restates_only_its_own_pending_losses_in_a_group():
+    led = Ledger(identical=lambda s: {"A": "CO", "B": "CO"}.get(s, s))
+    led.buy("A", day(0), 10, 10)
+    led.buy("B", day(0), 10, 10)
+    led.sell("A", day(40), 4, 6)
+    led.sell("B", day(40), 4, 6)
+    led.split("A", day(41), 2)
+    assert [(r.symbol, r.qty) for r in led.realizations] == [("A", 8), ("B", 4)]
+    # 12 loss shares are waiting now: 8 post-split A shares and 4 B shares.
+    led.buy("B", day(42), 12, 6)
+    assert [(r.wash_qty, r.disallowed) for r in led.realizations] == [(8, 16), (4, 16)]

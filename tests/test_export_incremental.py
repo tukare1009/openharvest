@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from fractions import Fraction
 
 import numpy as np
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -171,7 +172,7 @@ def apply(ledger: Ledger, on: date, ev: tuple, aim: int) -> None:
         ledger.worthless(symbol, on)
 
 
-@settings(max_examples=250, deadline=None)
+@settings(max_examples=600, deadline=None)
 @given(st.lists(st.tuples(gaps, event, look, st.integers(0, 7)), max_size=30), st.booleans())
 def test_incremental_export_equals_a_rebuild_after_every_event(steps, grouped):
     key = identical if grouped else str
@@ -189,9 +190,43 @@ def test_incremental_export_equals_a_rebuild_after_every_event(steps, grouped):
             accepted += ledger.version - before
             assert ledger.version - before in (0, 1)
         for on in (today, today + timedelta(days=ahead)):
+            if ledger.as_of is not None and on < ledger.as_of:
+                # The ledger keeps no history, so it must refuse rather than guess.
+                with pytest.raises(ValueError, match="cannot export"):
+                    export_lots(ledger, UNIVERSE, on)
+                continue
             fast = export_lots(ledger, UNIVERSE, on)
             assert_same_book(fast, export_from_scratch(ledger, UNIVERSE, on, key))
     assert ledger.version == accepted
+
+
+def test_a_wash_sale_matched_in_another_symbol_of_the_group_is_exported():
+    ledger = Ledger(identical=identical)
+    ledger.buy("A", START, 10, 10)
+    ledger.buy("B", START + timedelta(days=20), 10, 7)
+    on = START + timedelta(days=25)
+    before = export_lots(ledger, UNIVERSE, on)
+    assert before.basis.tolist() == [100.0, 70.0]
+    ledger.sell("A", on, 4, 6)  # the loss on 4 A shares lands on 4 of the B shares
+    after = export_lots(ledger, UNIVERSE, on)
+    assert_same_book(after, export_from_scratch(ledger, UNIVERSE, on, identical))
+    assert sorted(after.basis.tolist()) == [42.0, 44.0, 60.0]
+    assert after.is_replacement.sum() == 1
+
+
+def test_queries_about_a_day_before_the_last_event_are_refused():
+    ledger = Ledger()
+    ledger.buy("A", START, 10, 10)
+    ledger.sell("A", START + timedelta(days=40), 10, 6)
+    ledger.buy("B", START + timedelta(days=90), 1, 1)  # the A loss is forgotten by now
+    past = START + timedelta(days=41)
+    for query in (ledger.buy_blocked_until, ledger.recent_purchases):
+        with pytest.raises(LedgerError, match="before the last event"):
+            query("A", past)
+    assert ledger.as_of == START + timedelta(days=90)
+    assert ledger.buy_blocked_until("A", ledger.as_of) is None
+    assert Ledger().as_of is None
+    assert Ledger().buy_blocked_until("A", past) is None
 
 
 def test_two_ledgers_do_not_share_derived_arrays():
