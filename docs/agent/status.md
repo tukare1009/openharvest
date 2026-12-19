@@ -16,22 +16,17 @@ Updated 2026-12-18.
 
 ## Next
 
-Merged: M0 (contracts, seams, benchmarks, CI) and M2 (engine: incremental lot
-export, nine corporate-action events, citations checked, review fixes). The
-15-year synthetic run is 6.1 s (was 28 s). Engine hand-over: `engine.md`.
+Merged: M0, M2, the contract additions after M2, post-M2 baselines, dividends
+and returns of capital in the synthetic run, and the UI design brief
+(`web/brief/`, signed off by the owner as drawn on 2026-12-19).
 
-Stopped on 2026-12-19 when the usage limit was reached, mid lead follow-up
-(branch `lead-after-m2`): contract additions for realization kind, dividend
-income, `wash_eligible`, worthless actions.
+1. Data stream (M1): started 2026-12-19 as a subagent on branch `m1-data`.
+   When it reports: independent review by a fresh subagent, fixes, merge.
+2. Then M5 optimizer, M4 risk, M3 index, one at a time.
+3. The front end may now proceed past the brief (design system, then screens
+   on fixtures) when its turn comes in Wave 3.
 
-1. Lead: merge `lead-after-m2` once CI is green; update the baselines and
-   component record in `docs/engineering.md` with the M2 numbers (pipeline
-   6.1 s, export 1.2 ms, 241 tests in 49 s); have `smoke.py` exercise a few
-   corporate actions.
-2. Data stream (M1), as a subagent on the Fable model in its own worktree:
-   security master, prices within the limits below, fundamentals, collector
-   hardening.
-3. Then the UI design brief, then M5, M4, M3.
+After a usage-limit reset, resume from here without asking the owner.
 
 ## Open questions for the owner
 
