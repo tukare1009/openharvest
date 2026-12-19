@@ -28,6 +28,11 @@ class LedgerError(ValueError):
     """An event the ledger cannot apply. The ledger is left unchanged."""
 
 
+def _itself(symbol: str) -> str:
+    """The default identity group: a symbol is identical only to itself."""
+    return symbol
+
+
 class Ledger:
     """Tax lots and realized sales for one account.
 
@@ -35,6 +40,11 @@ class Ledger:
     share classes of one company can be made to wash against each other. By
     default every symbol is its own group. ``wash_sales=False`` gives a plain
     lot ledger, which is useful as a baseline.
+
+    Every event asks ``identical`` for the groups it needs before it changes
+    anything, so a mapping that raises for an unknown symbol refuses the event
+    and leaves the ledger as it was. A ledger can be pickled when ``identical``
+    can; the default can.
     """
 
     def __init__(
@@ -46,7 +56,7 @@ class Ledger:
     ) -> None:
         self._wash = wash_sales
         self._window = timedelta(days=wash_window_days)
-        self._identical = identical or (lambda symbol: symbol)
+        self._identical = identical or _itself
         self._lots: dict[str, list[Lot]] = {}
         self._realizations: list[Realization] = []
         self._income: list[Income] = []
@@ -77,12 +87,12 @@ class Ledger:
         if q <= 0 or p < 0 or f < 0:
             raise LedgerError("buy needs a positive quantity and non-negative price and fees")
         self._check_date(on)
+        key = self._identical(symbol)
         self._accept(on)
 
         origin = self._new_id()
         lot: Lot | None = Lot(origin, symbol, q, q * p + f, on, on, origin)
         self.cost_paid += q * p + f
-        key = self._identical(symbol)
         created: list[Lot] = []
         if self._wash:
             for real in self._live_pending(key, on):
@@ -144,8 +154,9 @@ class Ledger:
             if sum((n for _, n in chosen), ZERO) != q:
                 raise LedgerError("picks must add up to the quantity sold")
 
+        key = self._identical(symbol)
         self._accept(on)
-        out = self._close(symbol, on, [(by_id[i], n) for i, n in chosen], net, Kind.SALE)
+        out = self._close(symbol, key, on, [(by_id[i], n) for i, n in chosen], net, Kind.SALE)
         return [copy.copy(r) for r in out]
 
     def split(self, symbol: str, on: date, ratio: Num) -> None:
@@ -158,12 +169,17 @@ class Ledger:
         if r <= 0:
             raise LedgerError("split ratio must be positive")
         self._check_date(on)
+        key = self._identical(symbol)
         self._accept(on)
         for lot in self._lots.get(symbol, []):
             lot.qty *= r
         self._touch(symbol)
-        for real in self._pending.get(self._identical(symbol), []):
-            if real.symbol == symbol:
+        # A loss sale is restated only while its window is open. The list may
+        # still hold older ones, because it is tidied only when the group is
+        # next bought, and restating those would make a sale record depend on
+        # unrelated later events.
+        for real in self._pending.get(key, []):
+            if real.symbol == symbol and real.sold + self._window >= on:
                 real.qty *= r
                 real.wash_qty *= r
 
@@ -255,8 +271,10 @@ class Ledger:
         """Exchange every share of ``symbol`` for ``ratio`` shares of ``into``.
 
         Each lot moves to ``into`` with its basis, purchase date and holding
-        period. The shares received were not bought, so they can never be the
-        replacement shares of a wash sale.
+        period. The model treats the shares received as not bought, so they
+        are never the replacement shares of a wash sale. With ``cash`` that is
+        a simplification still to verify: a lot whose whole gain is recognized
+        may count as acquired for the wash-sale rule (``docs/tax-rules.md``).
 
         ``cash`` is cash paid per old share on top of the stock. It needs
         ``into_price``, the value of one ``into`` share on ``on``. Per lot, a
@@ -284,6 +302,7 @@ class Ledger:
             raise LedgerError("the cash-in-lieu price must not be negative")
         self._check_date(on)
         self._held(symbol)
+        key = self._identical(into)
         self._accept(on)
 
         moved = self._lots.pop(symbol)
@@ -298,7 +317,7 @@ class Ledger:
             lot.wash_eligible = False
         self._realizations.extend(out)
         self._touch(symbol)
-        self._receive(into, moved)
+        self._receive(into, key, moved)
 
         if lieu is not None:
             received = sum((lot.qty for lot in moved), ZERO)
@@ -306,7 +325,7 @@ class Ledger:
             if fraction > 0:
                 by_id = {lot.id: lot for lot in moved}
                 chosen = [(by_id[i], n) for i, n in select(moved, fraction)]  # oldest first
-                out += self._close(into, on, chosen, fraction * lieu, Kind.CASH_IN_LIEU)
+                out += self._close(into, key, on, chosen, fraction * lieu, Kind.CASH_IN_LIEU)
         return [copy.copy(x) for x in out]
 
     def spin_off(
@@ -327,6 +346,7 @@ class Ledger:
             raise LedgerError("a spin-off needs a different security for the child")
         self._check_date(on)
         self._held(symbol)
+        key = self._identical(child)
         self._accept(on)
         created: list[Lot] = []
         for lot in self._lots[symbol]:
@@ -348,7 +368,7 @@ class Ledger:
             lot.basis -= basis
             lot.wash_adj -= adj
         self._touch(symbol)
-        self._receive(child, created)
+        self._receive(child, key, created)
         return [copy.copy(lot) for lot in created]
 
     def rename(self, symbol: str, on: date, new: str) -> None:
@@ -362,7 +382,7 @@ class Ledger:
         if new == symbol:
             raise LedgerError("the new symbol is the same as the old one")
         self._check_date(on)
-        key = self._identical(new)
+        key, old_key = self._identical(new), self._identical(symbol)
         if self._lots.get(new) or any(
             real.symbol == new and real.unmatched > 0 and real.sold + self._window >= on
             for real in self._pending.get(key, ())
@@ -370,7 +390,6 @@ class Ledger:
             raise LedgerError(f"cannot rename {symbol} to {new}: {new} is in use")
         self._accept(on)
 
-        old_key = self._identical(symbol)
         waiting = self._pending.pop(old_key, [])
         for real in self._realizations:
             if real.symbol == symbol:
@@ -393,7 +412,7 @@ class Ledger:
         for lot in lots:
             lot.symbol = new
         self._touch(symbol)
-        self._receive(new, lots)
+        self._receive(new, key, lots)
 
     # ----------------------------------------------------------------- queries
 
@@ -502,12 +521,17 @@ class Ledger:
     def _close(
         self,
         symbol: str,
+        key: str,
         on: date,
         chosen: list[tuple[Lot, Fraction]],
         net: Fraction,
         kind: Kind,
     ) -> list[Realization]:
-        """Sell ``chosen`` shares of ``symbol`` for ``net`` in total and apply the wash rule."""
+        """Sell ``chosen`` shares of ``symbol`` for ``net`` in total and apply the wash rule.
+
+        ``key`` is the symbol's identity group, looked up by the caller before
+        the event was accepted.
+        """
         q = sum((take for _, take in chosen), ZERO)
         # A worthless security counts as sold on the last day of the year.
         held_to = date(on.year, 12, 31) if kind is Kind.WORTHLESS else on
@@ -541,7 +565,6 @@ class Ledger:
         self._realizations.extend(out)
 
         if self._wash:
-            key = self._identical(symbol)
             for real in out:
                 if real.gain >= 0:
                     continue
@@ -569,9 +592,10 @@ class Ledger:
             raise LedgerError("the cash paid per share must be positive")
         self._check_date(on)
         q = self._held(symbol)
+        key = self._identical(symbol)
         self._accept(on)
         chosen = [(lot, lot.qty) for lot in self._lots[symbol]]
-        return [copy.copy(r) for r in self._close(symbol, on, chosen, q * p, kind)]
+        return [copy.copy(r) for r in self._close(symbol, key, on, chosen, q * p, kind)]
 
     def _recover(
         self, lot: Lot, on: date, cash: Fraction, stock_value: Fraction, kind: Kind
@@ -614,8 +638,11 @@ class Ledger:
             kind=kind,
         )
 
-    def _receive(self, symbol: str, lots: list[Lot]) -> None:
-        """Add lots that arrive with their own purchase dates, keeping date order."""
+    def _receive(self, symbol: str, key: str, lots: list[Lot]) -> None:
+        """Add lots that arrive with their own purchase dates, keeping date order.
+
+        ``key`` is the symbol's identity group, looked up before the event was accepted.
+        """
         if not lots:
             return
         have = self._lots.get(symbol)
@@ -624,7 +651,7 @@ class Ledger:
             have.sort(key=lambda lot: lot.acquired)  # stable: lots already there go first
         else:
             self._lots[symbol] = lots
-        members = self._group.setdefault(self._identical(symbol), [])
+        members = self._group.setdefault(key, [])
         if symbol not in members:
             members.append(symbol)
         self._touch(symbol)

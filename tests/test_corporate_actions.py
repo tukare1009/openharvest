@@ -21,7 +21,7 @@ def day(n: int) -> date:
     return D + timedelta(days=n)
 
 
-def state(led: Ledger):
+def state(led: Ledger, symbols=("X", "Y", "Z")):
     """Everything a refused event must leave alone."""
     return (
         [
@@ -49,7 +49,7 @@ def state(led: Ledger):
         led.income_received,
         led.capital_returned,
         led.version,
-        {s: led.buy_blocked_until(s, day(60)) for s in ("X", "Y", "Z")},
+        {s: led.buy_blocked_until(s, day(60)) for s in symbols},
     )
 
 
@@ -504,3 +504,114 @@ def test_a_split_restates_only_its_own_pending_losses_in_a_group():
     # 12 loss shares are waiting now: 8 post-split A shares and 4 B shares.
     led.buy("B", day(42), 12, 6)
     assert [(r.wash_qty, r.disallowed) for r in led.realizations] == [(8, 16), (4, 16)]
+
+
+def test_cash_and_stock_merger_with_a_fractional_ratio():
+    led = Ledger()
+    (a,) = led.buy("X", day(0), 100, 20)  # basis 2,000
+    (b,) = led.buy("X", day(1), 100, 24)  # basis 2,400
+    (c,) = led.buy("X", day(2), 100, 27)  # basis 2,700
+    # Per X share: 0.731 of a Y share worth $30, plus $5 in cash.
+    # Per lot: stock worth 100 x 0.731 x 30 = 2,193 and 500 in cash, 2,693 in all.
+    first, second = led.stock_merger("X", day(30), "Y", "0.731", cash=5, into_price=30)
+    # a: realized 693, more than the cash: recognize 500. Basis 2,000 - 500 + 500.
+    assert (first.lot_id, first.gain, first.qty) == (a.id, 500, 100)
+    # b: realized 293, less than the cash: recognize 293. Basis 2,400 - 500 + 293.
+    assert (second.lot_id, second.gain) == (b.id, 293)
+    # c: realized -7, a loss: nothing recognized. Basis 2,700 - 500.
+    assert [(lot.id, lot.qty, lot.basis) for lot in led.lots("Y")] == [
+        (a.id, F("73.1"), 2000),
+        (b.id, F("73.1"), 2193),
+        (c.id, F("73.1"), 2200),
+    ]
+    # 1,500 of cash: 793 was gain, 707 came out of basis.
+    assert led.proceeds_received == 793 and led.capital_returned == 707
+
+
+def test_a_split_restates_a_loss_sale_only_while_its_window_is_open():
+    # The same sale and the same split, with and without an unrelated purchase
+    # between them, must leave the same record of the sale.
+    for unrelated_buy in (False, True):
+        led = Ledger()
+        led.buy("X", day(0), 20, 10)
+        led.sell("X", day(40), 10, 6)  # a loss; its window closes on day 70
+        if unrelated_buy:
+            led.buy("X", day(200), 1, 6)
+        led.split("X", day(300), 2)
+        assert led.realizations[0].qty == 10, unrelated_buy  # sold long ago: not restated
+
+    inside = Ledger()
+    inside.buy("X", day(0), 20, 10)
+    inside.sell("X", day(40), 10, 6)
+    inside.split("X", day(70), 2)  # the last day of the window
+    assert inside.realizations[0].qty == 20
+    after = Ledger()
+    after.buy("X", day(0), 20, 10)
+    after.sell("X", day(40), 10, 6)
+    after.split("X", day(71), 2)
+    assert after.realizations[0].qty == 10
+
+
+# ------------------------------------------- an identity mapping that raises
+
+GROUP = {"A": "G", "B": "G", "C": "G"}  # anything else is a KeyError
+
+
+def grouped() -> Ledger:
+    led = Ledger(identical=GROUP.__getitem__)
+    led.buy("A", day(0), 10, 10)
+    led.buy("B", day(1), 10, 10)
+    led.sell("B", day(5), 2, 4)  # a loss still inside its window
+    led.dividend("A", day(6), 1)
+    return led
+
+
+def group_state(led: Ledger):
+    return state(led, ("A", "B"))
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        lambda led: led.buy("Q", day(10), 1, 10),
+        lambda led: led.stock_merger("A", day(10), "Q", 1),
+        lambda led: led.stock_merger(
+            "A", day(10), "Q", "0.5", cash=1, into_price=9, cash_in_lieu=9
+        ),
+        lambda led: led.spin_off("A", day(10), "Q", 1, F(1, 5)),
+        lambda led: led.rename("A", day(10), "Q"),
+        lambda led: led.rename("Q", day(10), "R"),
+        lambda led: led.rename("Q", day(10), "C"),  # the new name is fine, the old one is not
+        lambda led: led.split("Q", day(10), 2),
+        lambda led: led.stock_dividend("Q", day(10), F(1, 2)),
+    ],
+)
+def test_an_identity_mapping_that_raises_leaves_the_ledger_unchanged(event):
+    led = grouped()
+    before = group_state(led)
+    with pytest.raises(KeyError):
+        event(led)
+    assert group_state(led) == before
+    led.buy("A", day(6), 1, 10)  # the clock did not move either
+
+
+def test_holdings_the_mapping_does_not_know_cannot_arise_and_known_ones_still_work():
+    # Sales and close-outs act on a holding, and a holding can only exist for a
+    # symbol the mapping accepted when it was bought or received. So these
+    # events are exercised on known symbols, where they must work as usual.
+    led = grouped()
+    for event in (
+        lambda: led.sell("Q", day(10), 1, 10),
+        lambda: led.cash_merger("Q", day(10), 5),
+        lambda: led.delist("Q", day(10), 1),
+        lambda: led.worthless("Q", day(10)),
+        lambda: led.dividend("Q", day(10), 1),
+        lambda: led.return_of_capital("Q", day(10), 1),
+    ):
+        before = group_state(led)
+        with pytest.raises(LedgerError):
+            event()
+        assert group_state(led) == before
+    led.stock_merger("A", day(10), "B", 1)
+    led.cash_merger("B", day(11), 9)
+    assert led.symbols() == []

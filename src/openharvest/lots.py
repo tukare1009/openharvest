@@ -36,9 +36,11 @@ class Lot:
     is earlier than ``acquired`` when a wash sale carried over the holding
     period of the shares that were sold.
 
-    ``wash_eligible`` is false for shares that were not bought: shares received
-    in a stock merger or a spin-off. They keep the purchase date of the shares
-    they came from, but they can never be the replacement shares of a wash sale.
+    ``wash_eligible`` is false for shares the model treats as not bought:
+    shares received in a stock merger or a spin-off. They keep the purchase
+    date of the shares they came from, but the ledger never uses them as the
+    replacement shares of a wash sale (``docs/tax-rules.md`` says where that
+    is still to verify).
     """
 
     id: int
