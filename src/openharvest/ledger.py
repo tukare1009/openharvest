@@ -46,6 +46,10 @@ class Ledger:
         self._realizations: list[Realization] = []
         self._pending: dict[str, list[Realization]] = {}
         self._group: dict[str, list[str]] = {}
+        # Per symbol: the version after the last event that changed its lots in
+        # any way, and after the last one that did more than add lots at the end.
+        self._changed: dict[str, int] = {}
+        self._rewritten: dict[str, int] = {}
         self._next_id = 1
         self._clock: date | None = None
         self.version = 0  # goes up by one with every accepted event
@@ -87,6 +91,7 @@ class Ledger:
         if lot is not None:
             created.append(lot)
         self._lots.setdefault(symbol, []).extend(created)
+        self._changed[symbol] = self.version
         members = self._group.setdefault(key, [])
         if symbol not in members:
             members.append(symbol)
@@ -159,6 +164,7 @@ class Ledger:
             lot.basis -= basis
             lot.wash_adj -= adj
         lots[:] = [lot for lot in lots if lot.qty > 0]
+        self._touch(symbol)
         self._realizations.extend(out)
 
         if self._wash:
@@ -178,6 +184,7 @@ class Ledger:
                         at = next(i for i, x in enumerate(siblings) if x is cand)
                         siblings.insert(at, piece)
                     self._apply_wash(real, piece, m)
+                    self._touch(cand.symbol)
                 if real.unmatched > 0:
                     self._pending.setdefault(key, []).append(real)
         return [copy.copy(r) for r in out]
@@ -192,6 +199,7 @@ class Ledger:
         self.version += 1
         for lot in self._lots.get(symbol, []):
             lot.qty *= r
+        self._touch(symbol)
         for real in self._pending.get(self._identical(symbol), []):
             if real.symbol == symbol:
                 real.qty *= r
@@ -215,6 +223,21 @@ class Ledger:
         for lots in self._lots.values():
             yield from lots
 
+    def held(self) -> Iterator[tuple[str, int, int, list[Lot]]]:
+        """Each symbol with open lots: name, two change stamps and the lots themselves.
+
+        The first stamp is the value :attr:`version` had after the last event
+        that changed the symbol's lots at all; the second, after the last
+        event that did anything other than add lots at the end of the list.
+        A reader that derived something from the lots at version ``v`` can
+        reuse all of it when the first stamp is at most ``v``, and reuse what
+        it derived for the lots it saw, in place, when the second is. The
+        lots are in acquisition order and must not be modified.
+        """
+        for symbol, lots in self._lots.items():
+            if lots:
+                yield symbol, self._changed[symbol], self._rewritten.get(symbol, 0), lots
+
     def position(self, symbol: str) -> Fraction:
         return sum((lot.qty for lot in self._lots.get(symbol, [])), ZERO)
 
@@ -233,10 +256,15 @@ class Ledger:
 
         ``None`` means a purchase on ``on`` is clean.
         """
-        key = self._identical(symbol)
-        live = [r for r in self._pending.get(key, []) if r.unmatched > 0]
-        ends = [r.sold + self._window for r in live if r.sold + self._window >= on]
-        return max(ends, default=None)
+        # Loss sales are kept in sale order, so the newest one that still has
+        # unmatched shares sets the date and older ones need not be read.
+        for real in reversed(self._pending.get(self._identical(symbol), ())):
+            end = real.sold + self._window
+            if end < on:
+                break
+            if real.unmatched > 0:
+                return end
+        return None
 
     def recent_purchases(self, symbol: str, on: date) -> Fraction:
         """Open shares bought in the last 30 days that could act as replacements.
@@ -253,6 +281,10 @@ class Ledger:
         n = self._next_id
         self._next_id += 1
         return n
+
+    def _touch(self, symbol: str) -> None:
+        """Record that this event changed existing lots of ``symbol``."""
+        self._changed[symbol] = self._rewritten[symbol] = self.version
 
     def _check_date(self, on: date) -> None:
         if not isinstance(on, date) or isinstance(on, datetime):
@@ -304,13 +336,16 @@ class Ledger:
 
     def _recent_lots(self, key: str, on: date, *, exclude_origin: int | None) -> list[Lot]:
         """Open lots bought in the last 30 days that have not yet replaced anything."""
-        found = [
-            lot
-            for s in self._group.get(key, [])
-            for lot in self._lots.get(s, [])
-            if not lot.is_replacement
-            and lot.origin != exclude_origin
-            and on - self._window <= lot.acquired <= on
-        ]
+        # Lots are kept in acquisition order, so only the tail of each list is read.
+        first = on - self._window
+        found: list[Lot] = []
+        for s in self._group.get(key, ()):
+            tail: list[Lot] = []
+            for lot in reversed(self._lots.get(s, ())):
+                if lot.acquired < first:
+                    break
+                if lot.acquired <= on and not lot.is_replacement and lot.origin != exclude_origin:
+                    tail.append(lot)
+            found.extend(reversed(tail))
         found.sort(key=lambda lot: lot.acquired)
         return found
