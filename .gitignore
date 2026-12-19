@@ -11,3 +11,6 @@ build/
 # Downloaded and collected market data never goes in the repo (see docs/data.md).
 data/
 .env
+benchmarks/baseline.json
+.coverage
+htmlcov/

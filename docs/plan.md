@@ -34,7 +34,7 @@ do not. Work does not move past a gate on a promise to fix something later.
 
 | # | Milestone | Size | Needs | State |
 |---|---|---|---|---|
-| M0 | Foundations and contracts | 1 day | nothing | next |
+| M0 | Foundations and contracts | 1 day | nothing | built 2026-12-18; UI brief moved to M7's first step |
 | M1 | Data foundation | 3 days, plus backfill wait | M0 | started |
 | M2 | Engine completion | 2 days | M0 | ledger core built |
 | M3 | Index | 1 day | M1 | |

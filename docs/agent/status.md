@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-11.
+Updated 2026-12-18.
 
 ## Built
 
@@ -11,19 +11,25 @@ Updated 2026-12-11.
 - Phase 2 so far: `scripts/feasibility_spike.py` (results in `docs/data.md`)
   and `collect.py`, the forward collector, with keyless sources only. First
   snapshot taken 2026-12-11 into `data/collected/`; scheduled nightly on the
-  owner's PC. `scripts/tiingo_check.py` confirmed dead-company prices. 47 tests pass.
+  owner's PC and has run every night since. `scripts/tiingo_check.py` confirmed
+  dead-company prices.
 
 ## Next
 
-The plan was expanded on 2026-12-11 into milestones M0-M10 with gates
-(`docs/plan.md`), an engineering standard with budgets (`docs/engineering.md`),
-a front-end standard (`docs/ui.md`) and a multi-session operating note
-(`workstreams.md`). Nothing in M0 has been started.
+M0 is built on branch `m0-foundations` (2026-12-18): data contracts
+(`schemas.py`, generated `docs/contracts.md`), seam types (`interfaces.py`),
+lot export and trade booking (`lotbook.py`), the true factor structure on the
+synthetic market, an end-to-end synthetic run (`smoke.py`), the benchmark
+harness (`benchmarks/run.py`) with baselines in `docs/engineering.md`, strict
+typing, branch coverage with a floor on the tax core, and a repo hygiene test.
 
-1. M0, lead session alone: contracts (`schemas.py`, `docs/contracts.md`),
-   seam protocols with synthetic implementations, synthetic factor market,
-   benchmark harness and ledger baselines, CI hardening, pull-request flow.
-2. Wave 1: data (M1), engine (M2) and the UI design brief.
+Not done in M0: the UI design brief (first job of the app stream) and branch
+protection on `main` (see Gotchas).
+
+1. Wave 1, one stream at a time: engine (M2), then data (M1), then the UI
+   design brief. Each on its own branch, merged by pull request.
+2. M2 starts from the baselines: make the lot export incremental, then the
+   corporate-action events.
 
 ## Open questions for the owner
 
@@ -44,6 +50,12 @@ a front-end standard (`docs/ui.md`) and a multi-session operating note
   with the editor, not with inline shell patches.
 - `www.sec.gov` rejects clients with no declared contact; `data.sec.gov` does not.
 - Stooq is behind a browser check. Do not try to get around it.
+- GitHub will not protect `main` on a private repository on the free plan
+  (checked 2026-12-18). Until the repo is public, the rule is kept by
+  convention: no direct pushes to `main`, merge only pull requests with green CI.
+- `benchmarks/baseline.json` is per machine and git-ignored. Do not run tests
+  or other heavy work while a benchmark is recording.
+- `docs/contracts.md` is generated; a test fails if it drifts from `schemas.py`.
 
 ## Not verified
 

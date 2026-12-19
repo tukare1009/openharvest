@@ -22,8 +22,10 @@ for the note index and `docs/agent/status.md` for where things stand.
 
 ## Working here
 
-- Python 3.12, `uv`. Run `uv run pytest`, `uv run ruff check .` and
-  `uv run ruff format .` before committing.
+- Python 3.12, `uv`. Before committing: `uv run ruff check .`,
+  `uv run ruff format .`, `uv run mypy`, `uv run pytest`.
+- Tables that cross modules follow `src/openharvest/schemas.py`; module
+  seams follow `interfaces.py`. Change those only through the lead.
 - Money and share counts in the ledger are `Fraction`; tests assert exact
   equality. Do not introduce floats there.
 - A tax-rule change needs three things together: a worked example in

@@ -1,14 +1,28 @@
 name: ci
 on:
   push:
+    branches: [main]
   pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync
+        with:
+          enable-cache: true
+      - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest
+      - run: uv run mypy
+      - run: uv run pytest --cov --cov-report=term-missing:skip-covered
+      - name: Coverage floor on the tax core
+        run: uv run coverage report --include="src/openharvest/ledger.py,src/openharvest/lots.py,src/openharvest/tax.py,src/openharvest/selection.py,src/openharvest/_num.py" --fail-under=99
+      - name: Synthetic pipeline end to end
+        run: uv run python -m openharvest.smoke
+      - name: Benchmarks run
+        run: uv run python -m benchmarks.run --smoke
