@@ -35,13 +35,13 @@ do not. Work does not move past a gate on a promise to fix something later.
 | # | Milestone | Size | Needs | State |
 |---|---|---|---|---|
 | M0 | Foundations and contracts | 1 day | nothing | built 2026-12-18; UI brief moved to M7's first step |
-| M1 | Data foundation | 3 days, plus backfill wait | M0 | started |
-| M2 | Engine completion | 2 days | M0 | ledger core built |
-| M3 | Index | 1 day | M1 | |
-| M4 | Risk model | 3 days | M0; real data from M1 | |
-| M5 | Optimizer | 3 days | M0, M2 | |
-| M6 | Backtester and study runner | 2 days | M2, M5 | |
-| M7 | API and workbench | 4 days | M0; live data from M6 | |
+| M1 | Data foundation | 3 days, plus backfill wait | M0 | merged 2026-12-19; gate open: price backfill running (index members first), 23 of 34 test companies priced end to end |
+| M2 | Engine completion | 2 days | M0 | merged 2026-12-18 |
+| M3 | Index | 1 day | M1 | waiting for the backfill's index members |
+| M4 | Risk model | 3 days | M0; real data from M1 | merged 2026-12-19; gate open: no real-data accuracy until the panel is full |
+| M5 | Optimizer | 3 days | M0, M2 | merged 2026-12-19 |
+| M6 | Backtester and study runner | 2 days | M2, M5 | built on synthetic data, under review (pull request 14) |
+| M7 | API and workbench | 4 days | M0; live data from M6 | design brief signed off 2026-12-19; not started |
 | M8 | Study, write-up, study site | 3 days | M3, M4, M6 | |
 | M9 | Hardening and release | 2 days | all | |
 | M10 | Optional: MCP server | 1 day | M6 | |
