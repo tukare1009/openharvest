@@ -59,6 +59,7 @@ def to_shares(
     *,
     keep: Bools | None = None,
     noise: float = NOISE,
+    cover: bool = True,
 ) -> Shares:
     """Round a solution in weights to tradable share counts.
 
@@ -74,7 +75,9 @@ def to_shares(
     Then purchases: nothing is bought where a loss is sold in the same group
     or where the ledger blocks it, amounts are rounded down, dust is dropped,
     and the total is scaled down if the sales that survived no longer pay for
-    it. The result cannot be refused by ``apply_trades`` for size or cash.
+    it. When cash is negative and the surviving sales do not cover it, more
+    is sold (``_cover``) unless ``cover`` is off. The result cannot be refused by ``apply_trades``
+    for size or cash unless everything sellable is worth less than the debt.
     """
     book = prep.book
     value, dust = prep.value, cfg.min_trade
@@ -99,6 +102,8 @@ def to_shares(
     small = (_by_stock(prep, sells * price) < dust)[book.stock]
     sells = np.where(small & ~forced, 0.0, sells)
     sells = np.where(prep.can_sell & (sells > 0), sells, 0.0)
+    if cover and prep.cash < 0:
+        sells = _cover(prep, cfg, sells)
 
     # No purchase in a group where a loss is sold today: the ledger would
     # match the purchase to the loss.
@@ -125,6 +130,48 @@ def to_shares(
         sold=sells * price / value,
         bought=buys * prep.price / value,
     )
+
+
+def _cover(prep: Prepared, cfg: OptimizerConfig, sells: Floats) -> Floats:
+    """Add sales until negative cash is covered, cheapest tax first.
+
+    The solver covers negative cash with a margin, but it may spread the
+    sales over many lots in amounts below the dust limit, and dropping those
+    leaves the cash uncovered: the ledger would refuse the list. What is
+    missing is sold here from the lots that cost least in tax per dollar,
+    each in an amount of at least the dust limit, rounded up to the grid.
+    Lots worth less than the dust limit are sold only when the larger ones
+    do not cover the debt. A list that already covers the debt is left as it
+    is, even if it misses the solver's margin by a rounding.
+    """
+    price = prep.lot_price
+    net = 1.0 - cfg.cost_rate
+    proceeds = float((sells * price).sum()) * net
+    if proceeds >= -prep.cash * prep.value:
+        return sells
+    short = (prep.cash_floor - prep.cash) * prep.value - proceeds
+    sells = sells.copy()
+    shares = prep.book.shares
+    by_tax = np.argsort(prep.unit_tax, kind="stable")
+    tiny = ((shares - sells) * price < cfg.min_trade)[by_tax]
+    for i in np.concatenate([by_tax[~tiny], by_tax[tiny]]):
+        if short <= 0:
+            break
+        left = shares[i] - sells[i]
+        if not prep.can_sell[i] or price[i] <= 0 or left <= 0:
+            continue
+        unit = price[i] * net
+        add = np.ceil(max(short, cfg.min_trade) / unit * _GRID) / _GRID
+        # Sell the rest of the lot when it would not cover the amount, or
+        # when what stayed behind would be dust.
+        if add >= left or (left - add) * price[i] < cfg.min_trade:
+            total = shares[i]
+        else:
+            # Back on the grid: the sum of two grid amounts need not be one.
+            total = min(np.round((sells[i] + add) * _GRID) / _GRID, shares[i])
+        short -= (total - sells[i]) * unit
+        sells[i] = total
+    return sells
 
 
 def threshold_rule(prep: Prepared, cfg: OptimizerConfig) -> tuple[Floats, Floats]:

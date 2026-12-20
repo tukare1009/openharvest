@@ -31,9 +31,6 @@ members first) and `openharvest-backup` nightly at 10 PM to
 1. M6 backtester and study runner: merged (pull request 14) after an
    independent review and fixes; the fixes were not reviewed a second time.
    Synthetic only. Hand-over: `backtest.md`. Open from it:
-   - optimizer returns `hold` when a tax payment leaves cash negative (671
-     of 315,000 decisions; the account stays slightly borrowed for days):
-     fix in `optimize/`;
    - the close-against-actions check finds 189 unexplained large moves in
      32 securities on the real store (118 in three): data stream, before
      any real-data run;

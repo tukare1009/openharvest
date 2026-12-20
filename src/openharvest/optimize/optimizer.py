@@ -212,7 +212,9 @@ class TaxAwareOptimizer:
         # The threshold rule is both the fallback and a floor on quality: if it
         # ever beats the solved trades, the sides were chosen badly, and the
         # problem is solved once more with the rule's sides.
-        rule: tr.Shares | None = tr.to_shares(prep, cfg, *tr.threshold_rule(prep, cfg), noise=0.0)
+        rule: tr.Shares | None = tr.to_shares(
+            prep, cfg, *tr.threshold_rule(prep, cfg), noise=0.0, cover=False
+        )
         if rule is not None and (tr.problems(prep, cfg, rule) or not tr.within(prep, limits, rule)):
             rule = None
         j_rule = tr.objective(prep, cfg, rule).total if rule is not None else np.inf
@@ -241,6 +243,10 @@ class TaxAwareOptimizer:
                 return rule
             if work.loosened:
                 relaxed.append("solver settings")
+            if prep.cash < 0 and not tr.within(prep, limits, solved):
+                # Covering a debt comes before a limit: a sale of one dust
+                # amount can be more than a tight turnover cap allows.
+                relaxed.append("a limit was exceeded to cover negative cash")
             if relaxed:
                 report.status = SolveStatus.RELAXED
                 report.reason = "; ".join(relaxed)

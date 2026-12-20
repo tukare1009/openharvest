@@ -315,3 +315,34 @@ def test_the_sides_of_a_capped_answer_are_in_the_trade_list_not_only_in_last():
     assert tr.names_held(prepared(case, cfg), tr.hold(prepared(case, cfg))) == 30
     cash = apply_trades(case.ledger, case.book, out, case.prices, cash=Fraction(0))
     assert cash >= 0
+
+
+def test_negative_cash_is_covered_when_the_solver_spreads_sales_below_the_dust_limit():
+    """The solver's sales are each below ``min_trade`` and are dropped, so
+    sales are added until the debt is covered. Before, the optimizer returned
+    ``hold`` on the large-dust and large-debt cases here."""
+    for dust in (100.0, 1000.0):
+        cfg = OptimizerConfig(min_trade=dust)
+        for seed in range(6):
+            for share in (0.0002, 0.0024, 0.025, 0.3):
+                base = random_case(seed, 30, steps=10, near=0.1)  # replay books into its ledger
+                held = float((base.book.shares * base.prices[base.book.stock]).sum())
+                case = replace(base, cash=-share * held)
+                out = TaxAwareOptimizer(cfg).propose(**case.inputs())
+                assert out.status is not SolveStatus.HOLD, (dust, seed, share, out.reason)
+                left = replay(case, cfg, out)  # raises if refused; asserts cash is not negative
+                # Covered, and nothing is sold wholesale: what is left over is the
+                # cash buffer and purchases dropped as dust.
+                assert 0 <= left <= 0.02 * held + 5 * dust, (dust, seed, share, left)
+
+
+def test_covering_negative_cash_past_a_turnover_cap_is_reported_as_relaxed():
+    """One dust-sized sale is more than a tight turnover cap allows. The debt
+    is covered anyway, and the list says a limit was exceeded."""
+    base = random_case(0, 12, steps=10, near=0.1)
+    held = float((base.book.shares * base.prices[base.book.stock]).sum())
+    case = replace(base, cash=-2e-5 * held)
+    cfg = OptimizerConfig(min_trade=1000.0, turnover_cap=0.001)
+    out = TaxAwareOptimizer(cfg).propose(**case.inputs())
+    assert out.status is SolveStatus.RELAXED and "negative cash" in out.reason
+    assert replay(case, cfg, out) >= 0
