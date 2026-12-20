@@ -4,6 +4,7 @@
     uv run python -m openharvest.data.build master        # security, ticker_history
     uv run python -m openharvest.data.build fundamentals  # fundamental_pit
     uv run python -m openharvest.data.build prices        # price_daily, corporate_action
+    uv run python -m openharvest.data.build shares        # share_count (after prices: needs splits)
     uv run python -m openharvest.data.build all
 
 Each step writes through a temporary file and a rename, validates what it
@@ -19,8 +20,9 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -182,7 +184,51 @@ def master_inputs(layout: Layout) -> master_mod.MasterInputs:
         listings=all_listings(layout),
         vendor=master_mod.read_vendor_list(vendor),
         vendor_names=load_vendor_names(layout),
+        cancelled=load_cancelled(layout),
+        continued=load_continued(layout),
     )
+
+
+def load_cancelled(layout: Layout) -> list[tuple[int, str, date, int | None]]:
+    """``master/cancelled_shares.json``: vendor rows that hold two securities.
+    ``cik``, ``symbol``, ``last_day`` and the filing that says the shares were
+    cancelled; or, with ``earlier_sid``, that the symbol passed that day from
+    that security to the company. Kept with the registry."""
+    path = layout.master / "cancelled_shares.json"
+    if not path.exists():
+        return []
+    entries: list[dict[str, Any]] = list(read_json(path))  # type: ignore[call-overload]
+    return [
+        (
+            int(e["cik"]),
+            str(e["symbol"]),
+            date.fromisoformat(e["last_day"]),
+            int(e["earlier_sid"]) if e.get("earlier_sid") else None,
+        )
+        for e in entries
+    ]
+
+
+def load_continued(
+    layout: Layout,
+) -> list[tuple[int, date | None, str, list[tuple[str, date, date]]]]:
+    """``master/continued_listings.json``: securities that traded on after the
+    last price row the vendor can serve, with the day they really ended, why,
+    the tickers they used meanwhile and the filings that say so."""
+    path = layout.master / "continued_listings.json"
+    if not path.exists():
+        return []
+    entries: list[dict[str, Any]] = list(read_json(path))  # type: ignore[call-overload]
+    day = date.fromisoformat
+    return [
+        (
+            int(e["sid"]),
+            day(e["delisted"]) if e.get("delisted") else None,
+            str(e.get("delist_reason") or "other"),
+            [(str(t), day(a), day(b)) for t, a, b in e.get("tickers", [])],
+        )
+        for e in entries
+    ]
 
 
 class RegistryMissing(RuntimeError):
@@ -238,11 +284,18 @@ def step_prices(layout: Layout) -> dict[str, object]:
     return backfill.compact(layout)
 
 
+def step_shares(layout: Layout) -> dict[str, object]:
+    from . import shares
+
+    return shares.build(layout)
+
+
 STEPS: dict[str, Callable[[Layout], dict[str, object]]] = {
     "filings": step_filings,
     "master": step_master,
     "fundamentals": step_fundamentals,
     "prices": step_prices,
+    "shares": step_shares,
 }
 
 

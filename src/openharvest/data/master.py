@@ -405,10 +405,18 @@ def class_label(name: str | None) -> str | None:
 
 
 def security_type(name: str | None, etf: bool, ticker: str) -> str:
-    """Kind of security from its exchange-file name; from the ticker's shape when
-    there is no name (over-the-counter symbols are not in the exchange files)."""
+    """Kind of security from its exchange-file name, and from the ticker's shape
+    when the name does not say (one exchange file gives only the company's
+    name, ``Visa Inc.``, for its common stock) or there is no name
+    (over-the-counter symbols are not in the exchange files).
+
+    Depositary shares are ``adr`` unless the ticker is shaped like a preferred
+    (``TFC-PI``, ``WAFDP``): banks list preferred series as depositary shares.
+    """
     if etf:
         return "etf"
+    root, _, suffix = ticker.partition("-")
+    preferred_shape = suffix.startswith("P") or (len(root) == 5 and not suffix and root[-1] == "P")
     if name:
         low = name.lower()
         words = set(re.findall(r"[a-z]+", low))
@@ -423,11 +431,12 @@ def security_type(name: str | None, etf: bool, ticker: str) -> str:
         if words & {"notes", "note", "debentures", "debenture", "bonds", "bond"} or "% " in low:
             return "other"
         if "depositary" in low or words & {"ads", "adr", "adrs"}:
-            return "adr"
+            return "preferred" if preferred_shape else "adr"
         if words & {"common", "ordinary", "class", "shares", "stock"}:
             return "common"
-        return "other"
-    root, _, suffix = ticker.partition("-")
+        if words & {"trust", "fund", "etn", "certificates", "securities", "strats"}:
+            return "other"
+        # A bare company name: the ticker's shape decides, as for no name.
     if suffix.startswith("P"):
         return "preferred"
     if suffix in ("WT", "W", "WS"):
@@ -441,6 +450,19 @@ def security_type(name: str | None, etf: bool, ticker: str) -> str:
             root[-1], "common"
         )
     return "common"
+
+
+def shown_type(kind: str, named: bool, sibling_listed: bool) -> str:
+    """The type a security row carries, given its issuer's other lines.
+
+    A symbol with no exchange listing (over the counter) that the ticker's
+    shape alone made ``common`` is ``other`` when the same issuer has common
+    or depositary shares listed on an exchange: such a second line is a
+    preferred series, a note or a when-issued line far more often than a
+    second class of common, and nothing says which. It keeps its id; only
+    the type differs.
+    """
+    return "other" if kind == "common" and not named and sibling_listed else kind
 
 
 # Legal forms and filler words that say nothing about which company a name is.
@@ -570,6 +592,17 @@ class MasterInputs:
         default_factory=dict
     )  # symbol -> vendor's name, if fetched
     stale_days: int = 540  # no filing for this long and no live ticker: treated as gone
+    # Shares cancelled in a reorganisation whose symbol the vendor carries on
+    # into the new shares: ``(company id, vendor symbol, last day of the old
+    # shares)``. From ``master/cancelled_shares.json``, each with its filing.
+    # A fourth member names the security that held the symbol before (another
+    # company's, whose days the vendor files under the symbol's new holder).
+    cancelled: list[tuple[int, str, date, int | None]] = field(default_factory=list)
+    # (sid, the day it really ended, why, [(ticker, first day, last day)]):
+    # securities that traded on after the last price row the vendor can serve.
+    continued: list[tuple[int, date | None, str, list[tuple[str, date, date]]]] = field(
+        default_factory=list
+    )
 
 
 @dataclass
@@ -749,7 +782,14 @@ def _live_assignments(
                     if len(rows) > 1
                     else None,
                     "name": name,
-                    "security_type": kinds[ticker],
+                    "security_type": shown_type(
+                        kinds[ticker],
+                        listing is not None,
+                        any(
+                            t != ticker and kinds[t] in ("common", "adr") and t in inputs.listings
+                            for t, _, _ in rows
+                        ),
+                    ),
                     "exchange": (listing.exchange if listing else None) or exchange,
                 }
         previous = {cik: [t for t, _, _ in rows] for cik, rows in by_cik.items()}
@@ -1102,6 +1142,9 @@ def build(inputs: MasterInputs, registry: Registry, links: CompanyLinks | None =
         "dead_unmapped": 0,
         "dead_shadowed": 0,
         "old_share_securities": 0,
+        "cancelled_shares_not_found": 0,
+        "symbol_days_returned_to_earlier_holder": 0,
+        "listings_continued": 0,
         "vendor_rows_contested": 0,
         "ticker_intervals_clipped": 0,
         "ticker_intervals_dropped": 0,
@@ -1459,6 +1502,97 @@ def build(inputs: MasterInputs, registry: Registry, links: CompanyLinks | None =
 
     # 3. A ticker means one security on any day; better evidence keeps its days.
     clean = _resolve_intervals(intervals, stats)
+
+    # 4. One vendor row that holds two securities, so the rule above cannot
+    # see the break. (a) Shares cancelled under a symbol that went on to the
+    # new shares: the old shares get their own security, as Frontier's do; the
+    # security that was there keeps its id and is the new shares from the next
+    # day. (b) A symbol that passed to another company in a merger, whose
+    # earlier days the vendor files under the new holder (``earlier``: the
+    # security that held it before): those days go back to that security.
+    for cik, symbol, last_day, earlier in sorted(inputs.cancelled, key=lambda c: c[:3]):
+        hits = [
+            at
+            for at, m in enumerate(maps)
+            if m["symbol"] == symbol
+            and int(str(m["sid"])) // SID_SLOTS == cik
+            and m["method"] not in ("old_shares", "earlier_holder")
+            and isinstance(m["vendor_start"], date)
+            and m["vendor_start"] <= last_day
+        ]
+        found = len(hits) == 1 and int(str(maps[hits[0]]["sid"])) in securities
+        if not found or (earlier is not None and earlier not in securities):
+            stats["cancelled_shares_not_found"] += 1
+            continue
+        mapped = maps[hits[0]]
+        new_sid = int(str(mapped["sid"]))
+        next_day = last_day + timedelta(days=1)
+        was = securities[new_sid]
+        still = mapped["vendor_end"]
+        goes_on = isinstance(still, date) and still > last_day
+        if earlier is None:
+            old_sid = registry.assign(cik, f"T:{symbol}")
+            securities[old_sid] = {
+                **was,
+                "sid": old_sid,
+                "share_class": "old",
+                "security_type": "common",
+                "delisted": last_day,
+                "delist_reason": "bankrupt",
+            }
+            was["listed"] = next_day
+            stats["old_share_securities"] += 1
+            method = "old_shares"
+        else:
+            old_sid = earlier
+            securities[old_sid]["listed"] = mapped["vendor_start"]
+            securities[old_sid]["delisted"] = last_day
+            securities[old_sid]["exchange"] = securities[old_sid]["exchange"] or was["exchange"]
+            others = [
+                m["vendor_start"]
+                for m in maps
+                if m["sid"] == new_sid and m is not mapped and isinstance(m["vendor_start"], date)
+            ]
+            was["listed"] = min([*others, next_day])
+            stats["symbol_days_returned_to_earlier_holder"] += 1
+            method = "earlier_holder"
+        maps.append({**mapped, "sid": old_sid, "vendor_end": last_day, "method": method})
+        if goes_on:
+            mapped["vendor_start"] = next_day
+        else:
+            del maps[hits[0]]
+        split: list[Interval] = []
+        for ticker, start, end, sid, link in clean:
+            if sid != new_sid or ticker != mapped["ticker"] or start > last_day:
+                split.append((ticker, start, end, sid, link))
+            elif end is not None and end <= last_day:
+                split.append((ticker, start, end, old_sid, link))
+            else:
+                split.append((ticker, start, last_day, old_sid, link))
+                split.append((ticker, next_day, end, sid, link))
+        clean = split
+
+    # 5. Securities that went on trading after the last price row the vendor
+    #    can serve (their later symbol was reissued to another company). Each
+    #    is recorded with the filing that ends it; the tickers it traded under
+    #    in those years take those days from whoever holds the symbol now.
+    for sid, ends, why, tickers in inputs.continued:
+        if sid not in securities:
+            continue
+        securities[sid]["delisted"] = ends
+        securities[sid]["delist_reason"] = why if ends is not None else None
+        stats["listings_continued"] += 1
+        for ticker, start, end in tickers:
+            kept: list[Interval] = []
+            for other, a, b, holder, link in clean:
+                if other != ticker or holder == sid or a > end or (b is not None and b < start):
+                    kept.append((other, a, b, holder, link))
+                    continue
+                if a < start:
+                    kept.append((other, a, start - timedelta(days=1), holder, link))
+                if b is None or b > end:
+                    kept.append((other, end + timedelta(days=1), b, holder, link))
+            clean = [*kept, (ticker, start, end, sid, "confirmed")]
 
     for record in securities.values():
         # The filer of today, where the snapshots showed the CIK change.

@@ -2,7 +2,9 @@
 
 Reader-facing results are in [../data.md](../data.md). This note is how the
 pipeline is laid out, how to run it, and what is known to be wrong or open.
-Numbers are from 2026-12-19 on the owner's desktop.
+Numbers are from 2026-12-19 on the owner's desktop unless a section says
+otherwise. `build shares` takes 34 s and 2.8 GB, `build prices` from
+scratch 10 s and 0.85 GB at 483 securities.
 
 ## Layout
 
@@ -40,6 +42,9 @@ backfill status            # ledger usage against the budget
 reconcile fetch --max 50   # second source, listed names that already have prices
 reconcile run
 report                     # writes reports/quality.md and .json; exit 1 if a table breaks its contract
+sec shares --first 2009q2  # share counts by class from the quarterly data sets (2 requests a quarter)
+shares cover --max-requests 2000   # cover pages of large issuers with no count; resumable
+build shares               # share_count; run after fundamentals and prices
 ```
 
 `build` and `backfill run` take `locks/pipeline.lock`. A second one started
@@ -191,7 +196,112 @@ hour, 900 a day, 1.8 GB in 30 days, each a little under the account's limit.
 The first session ran under tighter caps (300 requests, 300 MB) and its file
 was removed afterwards. Write a `budget.json` to tighten them again.
 
+## Follow-up of 2026-12-20: what consumers do
+
+Rules and counts are in [docs/data.md](../data.md) ("Follow-up") and the
+generated report (`reports/quality.md`, sections "Invariants" and
+"Survivorship"). No consumer was edited by this stream. The exact change
+each needs:
+
+- **Share counts (risk, index, study).** Read
+  `data/shares/share_count.parquet` (contract `share_count`) with
+  `shares.counts_on(table, day, splits)`, where
+  `splits = shares.split_rows(load_actions(layout))`. Use `value_shares`
+  for a security's own market value and `company_shares` times the
+  security's price, summed over the issuer's securities, for a company's.
+  `basis = ads` has no `value_shares`: skip it or weight it some other
+  way, never count times price. **Make this switch after the invariants in
+  the quality report read zero** (majority-corrected series, corrected
+  rows agreeing with their series, look-ahead differences, exit dates,
+  acquirers, stock mergers outside the band); today they do. Until the
+  switch the `SharesOutstanding` rows of `fundamental_pit` are what
+  consumers read: per company, unflagged, stale after a class change, and
+  with the wrong-unit rows still in them.
+- **Do not restate shares with every `split` row.** Rows whose source ends
+  in `adjustment_factor` (43) are spin-off and merger adjustments.
+  `shares.split_rows` leaves them out. Price adjustment and position
+  scaling keep using all `split` rows.
+- **Skip `suspect_price` closes (backtest, risk).** A row of `price_daily`
+  whose source is `tiingo:suspect_price`: form no return from or to that
+  close and do not trade at it. 20 rows today. The backtester's
+  unexplained-move check should read the flag (it does not yet).
+- **Unpriced acquirers (backtest).** A `merger_stock` row whose
+  `other_sid` has no prices cannot be paid out in shares. Until it is
+  fetched, book the exit at the target's last close and count it. The
+  report lists them (seven today).
+- **Same-day receipt ordering (backtest, ledger).** On an exit day apply
+  the cash part and the share receipt of the `merger_stock` row before any
+  action of the acquirer dated the same day (Kraft Heinz's first day), and
+  read a same-day split and cash amount as cash per share after the split
+  (`post_split`, the backtester's default).
+- **Special dividends (tax).** `cash_dividend` rows with source
+  `tiingo:confirmed_special` are ordinary taxable dividends.
+  `return_of_capital` rows with `tiingo:distribution_confirmed` are
+  spin-offs written as cash: pay the amount and lower basis; the tax is an
+  approximation (stated in docs/data.md). `tiingo:suspect_distribution`
+  still means do not pay.
+- **Price floor (backtest, index).** No new position under a $1 close; no
+  return from a close under $0.10; count what that excludes.
+- **First counts.** A `share_count` row whose `reason` is `first count`
+  on a security with no price that day has passed no check: skip it or
+  cap its weight.
+- **Old share lines.** `share_class = "old"` securities (Chesapeake,
+  Mallinckrodt) end in a `worthless` row. A holder of the old line gets
+  nothing; the company's first id is the new shares from their first day.
+
+Files to back up nightly with the registry and the links (not in git, not
+rebuildable): `data/curated/*.json` (including `classes.json`),
+`data/master/cancelled_shares.json`, `data/master/continued_listings.json`,
+`data/sec/cache/cover_counts.parquet` (11,700 requests). Curated entries
+are written with `curated.Curation.add` from a scratch script;
+`verified: false` means to verify.
+
+The backfill and the monthly allowance: the vendor's free tier serves 500
+distinct symbols a month. `tiingo.Ledger.check` raises
+`SymbolAllowanceUsed` for a symbol not yet served this month once the
+vendor has refused one; `backfill run` then asks for nothing new, prints
+`new_symbols_resume` (the first of next month, UTC: to verify that the
+vendor counts by calendar month), and only refreshes symbols already
+served this month. No cool-off is started for this refusal. Queue order
+(`backfill.plan`): unpriced acquirers of recorded stock mergers, ended
+top-500 symbols, live top-500 symbols (each by years in the top 500),
+top 1,000, the rest. **The hourly task runs the code of the main
+checkout**, so none of this, nor parser version 7, is live until the
+merge; the first run after it re-parses every symbol (about 10 s).
+
+Roll back to the state before the review fixes: restore
+`master/sid_registry.backup-20261220b.json` and
+`master/company_links.backup-20261220b.json` over the live files, restore
+`data/curated/` from `data/curated.backup-20261220b/`, delete
+`master/cancelled_shares.json`, `master/continued_listings.json` and
+`curated/classes.json`, restore `sec/cache/cover_counts.parquet` from
+`cover_counts.backup-20261220b.parquet` beside it, check out the commit
+before the fixes and run `build master`, `build prices`, `build shares`.
+The two ids appended to the registry (89512601, 156789201) stay reserved.
+
 ## Known wrong or unresolved
+
+- **A class count from the balance sheet can be shares issued, treasury
+  shares included** (Schwab 2025 +17%, Accenture +4 to +24%): it stands
+  when within 25% of the company count. Needs a rule that prefers the
+  cover count for a single-class issuer.
+- **Up-C vote-only classes are counted in full unless recorded** in
+  `curated/classes.json` (four issuers recorded). The report's "classes
+  over the company count" lists candidates (43 issuers in 2024).
+- **A first count in the wrong unit is in force until the next filing**
+  when the security has no price (396 series, 11 of them priced).
+- **A real step in a share count lags one filing** unless the filing or
+  the float supports it; a real change of a thousand times lags three.
+- **46 spin-offs are paid as cash** (`return_of_capital`); 12 of 13
+  special dividends, 7 of 45 exits and 3 hand-flagged closes are to
+  verify; 7 distributions stay flagged; 13 exits are at the last close;
+  57 large traded moves have no event found (the filings index holds few
+  8-Ks before 2015).
+- **ADR ratios are not in any source used**: depositary shares have no
+  market value here.
+- **Ferroglobe and ANGI links not applied**; see docs/data.md.
+- **The store is survivor-biased** until the backfill reaches the ended
+  names (table in docs/data.md): about two more months on the free tier.
 
 - **Dead companies with no ticker found: 7,205 of 11,269.** Most left before
   about 2015, where the vendor's list is thin, or never filed XBRL. Among
@@ -217,9 +327,8 @@ was removed afterwards. Write a `budget.json` to tighten them again.
   not serve. Includes Monsanto, EMC, Anadarko, SunTrust, old Diamond Offshore.
 - **No vendor row at all:** Genzyme, J.C. Penney, pre-2013 Kodak, SunEdison
   before 2016. First Republic is not an SEC filer and is not in the master.
-- **Reorganisations under one symbol.** Chesapeake's `CHK` row runs through
-  its 2021 reorganisation, and Kodak has no row before 2013, so old and new
-  shares are not separated. Spirit (`SAVE`, `SAVEQ`, then new shares) and
+- **Reorganisations under one symbol.** Chesapeake and Mallinckrodt are
+  separated (see above). Kodak has no row before 2013. Spirit (`SAVE`, `SAVEQ`, then new shares) and
   Sangamo (`SGMO` to `SGMOQ`, wrongly split) are known misses of the
   old-shares rule; its 30 results have not been checked one by one.
 - **Frontier's old shares:** `FTR` is listed for 1990 to April 2020 but the

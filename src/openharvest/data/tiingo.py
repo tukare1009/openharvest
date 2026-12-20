@@ -22,6 +22,7 @@ import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -36,11 +37,34 @@ SOURCE = "tiingo"
 PRICE_COLUMNS = ("date", "open", "high", "low", "close", "volume", "divCash", "splitFactor")
 DEFAULT_START = date(2000, 1, 1)
 EPOCH = date(1970, 1, 1)
-ACTION_CODES = {"split": 0, "cash_dividend": 1, "delisting": 2}
+ACTION_CODES = {
+    "split": 0,
+    "cash_dividend": 1,
+    "delisting": 2,
+    # Kinds the vendor never sends; rows of these kinds come from filings.
+    "merger_cash": 3,
+    "merger_stock": 4,
+    "spin_off": 5,
+    "worthless": 6,
+    "return_of_capital": 7,
+    "stock_dividend": 8,
+    "ticker_change": 9,
+}
 
 
 class BudgetExhausted(RuntimeError):
     """The next request would exceed a limit. Not an error: stop and resume later."""
+
+
+class SymbolAllowanceUsed(BudgetExhausted):
+    """The month's allowance of distinct symbols is used: no new symbol may be
+    asked for until ``resumes``. Symbols already served this month still may."""
+
+    def __init__(self, resumes: datetime) -> None:
+        super().__init__(
+            f"monthly symbol allowance used; new symbols resume on {resumes:%Y-%m-%d} UTC"
+        )
+        self.resumes = resumes
 
 
 class Refused(RuntimeError):
@@ -82,6 +106,10 @@ class Usage:
     requests_total: int
     bytes_total: int
     refused_until: datetime | None
+    # Set after the vendor's "500 symbol look up for this month" refusal: the
+    # first day of the next calendar month (UTC), when new symbols may be asked
+    # for again. That the vendor counts by calendar month is to verify.
+    symbols_until: datetime | None = None
 
 
 @dataclass
@@ -97,6 +125,7 @@ class Entry:
     wire_bytes: int = 0
     body_bytes: int = 0
     outcome: str = "unfinished"
+    detail: str = ""
 
     def charged(self, unfinished_bytes: int) -> int:
         return max(self.wire_bytes, self.body_bytes) if self.done else unfinished_bytes
@@ -215,6 +244,7 @@ class Ledger:
             entry.wire_bytes = int(event["wire_bytes"])
             entry.body_bytes = int(event["body_bytes"])
             entry.outcome = str(event["outcome"])
+            entry.detail = str(event.get("detail", ""))
         else:
             raise ValueError(f"unknown event {event['event']!r}")
 
@@ -234,6 +264,7 @@ class Ledger:
         now = self.now()
         hour = day = bytes_30d = bytes_total = streak = 0
         last_refusal: datetime | None = None
+        symbols_until: datetime | None = None
         for entry in sorted(self.entries.values(), key=lambda e: e.id):
             size = entry.charged(self.budget.unfinished_bytes)
             bytes_total += size
@@ -241,7 +272,14 @@ class Ledger:
             day += entry.at > now - timedelta(days=1)
             if entry.at > now - timedelta(days=30):
                 bytes_30d += size
-            if entry.outcome == "refused":
+            if entry.outcome == "refused" and is_symbol_allowance(entry.detail):
+                # Not a rate limit: asking again in an hour, or in a day, gets
+                # the same answer until the month turns. No cool-off; new
+                # symbols wait for the first of the next month instead.
+                resumes = next_month(entry.at)
+                if resumes > now:
+                    symbols_until = resumes
+            elif entry.outcome == "refused":
                 streak += 1
                 last_refusal = entry.at
             elif entry.done:
@@ -252,11 +290,29 @@ class Ledger:
             until = last_refusal + timedelta(minutes=minutes)
             if until <= now:
                 until = None
-        return Usage(hour, day, bytes_30d, len(self.entries), bytes_total, until)
+        return Usage(hour, day, bytes_30d, len(self.entries), bytes_total, until, symbols_until)
 
-    def check(self, expected_bytes: int) -> None:
-        """Raise ``BudgetExhausted`` if one more request of this size is not allowed."""
+    def served_this_month(self) -> set[str]:
+        """Symbols the vendor has sent prices for since the month began (UTC).
+        A name lookup does not count: it is not known to hold the symbol's place."""
+        start = self.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return {
+            e.symbol
+            for e in self.entries.values()
+            if e.outcome == "ok" and e.kind in CSV_KINDS and e.at >= start
+        }
+
+    def check(self, expected_bytes: int, symbol: str | None = None) -> None:
+        """Raise ``BudgetExhausted`` if one more request of this size is not
+        allowed; ``SymbolAllowanceUsed`` if it is for a ``symbol`` not yet
+        served this month and the month's symbol allowance is used."""
         use, cap = self.usage(), self.budget
+        if (
+            use.symbols_until is not None
+            and symbol is not None
+            and symbol not in self.served_this_month()
+        ):
+            raise SymbolAllowanceUsed(use.symbols_until)
         if use.refused_until is not None:
             raise BudgetExhausted(
                 f"cooling off after a refusal until {use.refused_until:%Y-%m-%d %H:%M} UTC"
@@ -275,7 +331,7 @@ class Ledger:
         if self.read_only:
             raise RuntimeError("this ledger was opened read-only")
         self._catch_up()
-        self.check(expected_bytes)
+        self.check(expected_bytes, symbol)
         request_id = self._next_id()
         self._append(self._request_event(request_id, self.now(), kind, symbol))
         return request_id
@@ -318,6 +374,20 @@ class Ledger:
             for e in self.entries.values()
             if e.kind == kind and e.outcome == "ok"
         ]
+
+
+SYMBOL_ALLOWANCE_WORDS = "symbol look up for this month"
+
+
+def is_symbol_allowance(detail: str) -> bool:
+    """The vendor's refusal of a symbol beyond the month's distinct-symbol
+    allowance ("You have run over your 500 symbol look up for this month")."""
+    return SYMBOL_ALLOWANCE_WORDS in detail.lower()
+
+
+def next_month(at: datetime) -> datetime:
+    first = at.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return (first + timedelta(days=32)).replace(day=1)
 
 
 REFUSAL_WORDS = ("allocation", "limit", "run over", "exceeded", "too many")
@@ -525,6 +595,35 @@ SUSPECT_DISTRIBUTION = 0.10
 SUSPECT_SOURCE = f"{SOURCE}:suspect_distribution"
 
 
+# The vendor's split column also carries the price-adjustment factor of a
+# spin-off or a distribution in kind (1.281 for a parent after a spin-off).
+# Such a factor makes the adjusted price series continuous but no share was
+# issued: the share count does not change. A factor is taken as a real split
+# or stock dividend only when it is a ratio companies actually declare.
+FACTOR_SOURCE = f"{SOURCE}:adjustment_factor"
+STOCK_DIVIDEND_PERCENTS = (2, 3, 4, 5, 10, 15, 20, 25, 50)
+
+
+def is_split_ratio(ratio: float) -> bool:
+    """Whether a vendor split factor is a ratio a split or stock dividend has.
+
+    True for a whole number or one over a whole number (4-for-1, 1-for-10), a
+    ratio of whole numbers up to 12 (3-for-2, 2-for-5), and a stock dividend
+    of 2, 3, 4, 5, 10, 15, 20, 25 or 50 percent. Anything else (1.281, 1.046,
+    0.9535) is the adjustment factor of a spin-off or distribution.
+    """
+    if ratio <= 0:
+        return False
+    for value in (ratio, 1.0 / ratio):
+        if round(value) >= 1 and abs(value - round(value)) <= 1e-6 * value:
+            return True
+    small = Fraction(ratio).limit_denominator(12)
+    if small.numerator <= 12 and abs(float(small) - ratio) <= 1e-5 * ratio:
+        return True
+    percent = (ratio - 1.0) * 100.0
+    return any(abs(percent - p) <= 1e-4 for p in STOCK_DIVIDEND_PERCENTS)
+
+
 def parse_prices(body: bytes, sid: int, *, prior_close: float | None = None) -> Parsed:
     """Turn one raw price file into contract tables.
 
@@ -539,6 +638,11 @@ def parse_prices(body: bytes, sid: int, *, prior_close: float | None = None) -> 
     stored as missing; that is how the vendor writes "no value" for thin
     over-the-counter days. A split factor of zero or less, or a negative
     cash amount, is quarantined the same way: no event is made from it.
+
+    A split factor that is not a split ratio (``is_split_ratio``) keeps the
+    kind ``split``, so prices adjust and a holder's value carries through as
+    before, but under the source ``FACTOR_SOURCE``: share counts are not
+    restated for it.
 
     A cash amount larger than ``SUSPECT_DISTRIBUTION`` of the previous close
     is stored with source ``SUSPECT_SOURCE``. The lot ledger must not treat
@@ -611,7 +715,10 @@ def parse_prices(body: bytes, sid: int, *, prior_close: float | None = None) -> 
         pl.lit("split").alias("kind"),
         pl.col("splitFactor").alias("ratio"),
         pl.lit(None, pl.Float64).alias("cash"),
-        pl.lit(SOURCE).alias("source"),
+        pl.when(pl.col("splitFactor").map_elements(is_split_ratio, return_dtype=pl.Boolean))
+        .then(pl.lit(SOURCE))
+        .otherwise(pl.lit(FACTOR_SOURCE))
+        .alias("source"),
     )
     large = (pl.col("divCash") > SUSPECT_DISTRIBUTION * pl.col("before")).fill_null(False)
     dividends = frame.filter(pl.col("divCash").is_not_null() & (pl.col("divCash") > 0)).select(

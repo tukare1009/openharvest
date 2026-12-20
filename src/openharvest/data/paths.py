@@ -65,6 +65,17 @@ class Layout:
         return self.root / "fundamentals"
 
     @property
+    def shares(self) -> Path:
+        """``share_count`` and its side files (``data.shares``)."""
+        return self.root / "shares"
+
+    @property
+    def curated(self) -> Path:
+        """Hand-checked decisions with their evidence (``data.curated``).
+        Append-only, like the id registry: back it up with the master."""
+        return self.root / "curated"
+
+    @property
     def tiingo(self) -> Path:
         return self.root / "tiingo"
 

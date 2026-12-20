@@ -79,7 +79,7 @@ Key: `sid`, `date`, `source`.
 |---|---|---|---|
 | `sid` | int32 | no | Security id. At least 0. |
 | `date` | date | no | Trading day. |
-| `source` | string | no | Where the row came from. |
+| `source` | string | no | Where the row came from. A source ending in `suspect_price` marks a close the data layer could not stand behind (a print far from its neighbours that no action explains): a reader must not form a return from it or trade at it. |
 | `open` | float64 | yes | USD per share, unadjusted. Above 0. |
 | `high` | float64 | yes | USD per share, unadjusted. Above 0. |
 | `low` | float64 | yes | USD per share, unadjusted. Above 0. |
@@ -111,7 +111,7 @@ Sorted by: `sid`, `ex_date`, `action_id`.
 | `other_sid` | int32 | yes | Security received, for mergers and spin-offs. At least 0. |
 | `basis_fraction` | float64 | yes | Share of the old basis that moves to `other_sid` in a spin-off. At least 0. |
 | `other_price` | float64 | yes | USD value of one share of `other_sid` on the ex-date, for a merger paid partly in cash or with cash in lieu; taken from prices when null. Above 0. |
-| `source` | string | no | Where the row came from. |
+| `source` | string | no | Where the row came from. A source ending in `suspect_distribution` marks a cash amount that is not known to be an ordinary dividend and must not be paid as one. Rows taken from filings name the form (`sec:8-K`); their evidence is in `action_provenance`. A `split` row whose source ends in `adjustment_factor` is the vendor's price-adjustment factor for a spin-off or distribution in kind: applying it as a split carries a holder's value through, but no share was issued and share counts are not restated for it. |
 
 Also checked:
 
@@ -146,6 +146,55 @@ Also checked:
 - period_start is not after period_end.
 - a value is not public before its period ends.
 - available is not before the acceptance day.
+
+## share_count
+
+Shares outstanding per security and share class, as filed, each with the flag the plausibility rules gave it. The flag of an earlier row can be settled by a later filing; `flag` is what was known when the row became public and `final_flag` what it became on `final_from`, so a reader as of any day gets the flag of that day. Company-level rows (`all`) and class rows are both kept; which stands on a day is decided by the reader. Read through `data.shares.counts_on`, `as_of` or `shares_outstanding`, never row by row.
+
+Key: `sid`, `class_id`, `available`, `accepted`, `accession`.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `sid` | int32 | no | Security the count belongs to, or is valued with. At least 0. |
+| `class_id` | string | no | Share class: `all` for a company-level count, `plain` for plain common stock of an issuer with several classes, else the class label (`A`, `B`). |
+| `listed` | bool | no | True when the class is this security. False for a class with no security of its own, carried on the issuer's first listed security and valued at its price, one for one. |
+| `role` | string | no | `economic` for shares with a claim on the company; `no_economic_interest` for a class that carries votes only (left out of company value); `ads_ordinary` for ordinary shares of a security quoted as depositary shares (not a market value at the quoted price). One of: `economic`, `no_economic_interest`, `ads_ordinary`. |
+| `period_end` | date | no | Day the count describes. |
+| `accepted` | timestamp (UTC) | no | When the SEC accepted the filing. |
+| `accession` | string | no | Filing the count came from. |
+| `available` | date | no | First trading day the count was public before the close. |
+| `value` | float64 | no | Count as filed. Above 0. |
+| `shares` | float64 | no | Count after any unit correction, on the share basis of `basis_date`. Above 0. |
+| `basis_date` | date | no | Splits with an ex-date after this day are not in `shares`; a reader restates for them. |
+| `source` | string | no | `companyfacts`, `fsds` or `cover`. |
+| `flag` | string | no | Decision when the row became public. One of: `accepted`, `unit_corrected`, `held`, `rejected`. |
+| `factor` | float64 | yes | `shares` over `value`, for a unit correction. Above 0. |
+| `final_flag` | string | yes | Decision after a later filing settled the row; null if none has. One of: `accepted`, `unit_corrected`, `held`, `rejected`. |
+| `final_from` | date | yes | First day `final_flag` applies. |
+| `reason` | string | no | The rule that decided `flag`. |
+
+Also checked:
+
+- a count is not public before its period ends.
+- basis_date is not after available.
+- final_flag and final_from are set together.
+- a row is not settled before it is public.
+- a unit correction, and only one, has a factor.
+
+## action_provenance
+
+Evidence for corporate-action rows that do not come from the price vendor, and for vendor rows a filing was used to resolve.
+
+Key: `action_id`.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `action_id` | int64 | no | Id of the `corporate_action` row. At least 0. |
+| `form` | string | yes | Form type of the filing relied on, e.g. 8-K. |
+| `accession` | string | yes | Accession number of that filing. |
+| `url` | string | yes | Where the evidence can be read. |
+| `note` | string | no | What the evidence says, in a sentence. |
+| `verified` | bool | no | False while the row is still to verify against the filing. |
 
 ## index_membership
 

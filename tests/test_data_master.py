@@ -279,6 +279,126 @@ def test_shares_cancelled_in_a_reorganisation_are_their_own_security():
     assert built.stats["old_share_securities"] == 1
 
 
+def test_shares_cancelled_under_a_symbol_the_new_shares_kept_are_split_off():
+    """The vendor has one row for the old and the new shares (the symbol went
+    on), so only a recorded cancellation can tell them apart."""
+
+    def build(cancelled):
+        base = inputs(
+            companies=[company(REORG, "DEEP DRILLING INC", last_filed="2026-11-01")],
+            filings=[
+                filing(REORG, "10-K", "2019-02-20", prefix="DEEP"),
+                filing(REORG, "8-K", "2020-06-29", items="1.03"),
+                filing(REORG, "10-K", "2026-02-20", prefix="DEEP"),
+            ],
+            sec_maps=[sec_map("2026-12-18", (REORG, "DEEP DRILLING INC", "DEEP", "NYSE"))],
+            vendor_rows=[vendor("DEEP", "1995-10-11")],
+        )
+        base.cancelled = cancelled
+        registry = master.Registry()
+        return master.build(base, registry), registry
+
+    plain, _ = build([])
+    assert plain.security["sid"].to_list() == [REORG * 100]
+    built, registry = build([(REORG, "DEEP", date(2021, 2, 9), None)])
+    SECURITY.validate(built.security)
+    TICKER_HISTORY.validate(built.ticker_history)
+    rows = built.security.sort("sid").to_dicts()
+    # The id that was there is the new shares; the old shares get the next one.
+    assert [(r["sid"], r["share_class"], r["listed"], r["delisted"]) for r in rows] == [
+        (REORG * 100, None, date(2021, 2, 10), None),
+        (REORG * 100 + 1, "old", date(1995, 10, 11), date(2021, 2, 9)),
+    ]
+    assert master.lookup(built.ticker_history, "DEEP", date(2021, 2, 9)) == REORG * 100 + 1
+    assert master.lookup(built.ticker_history, "DEEP", date(2021, 2, 10)) == REORG * 100
+    spans = built.ticker_map.sort("sid").select("sid", "vendor_start", "vendor_end", "method")
+    assert spans.rows()[0][:2] == (REORG * 100, date(2021, 2, 10))
+    assert spans.rows()[1] == (REORG * 100 + 1, date(1995, 10, 11), date(2021, 2, 9), "old_shares")
+    # A second build with the same registry gives the same ids.
+    before = len(registry)
+    base = inputs(
+        companies=[company(REORG, "DEEP DRILLING INC", last_filed="2026-11-01")],
+        filings=[filing(REORG, "10-K", "2026-02-20", prefix="DEEP")],
+        sec_maps=[sec_map("2026-12-18", (REORG, "DEEP DRILLING INC", "DEEP", "NYSE"))],
+        vendor_rows=[vendor("DEEP", "1995-10-11")],
+    )
+    base.cancelled = [(REORG, "DEEP", date(2021, 2, 9), None)]
+    again = master.build(base, registry)
+    assert (
+        len(registry) == before
+        and again.security["sid"].to_list() == built.security["sid"].to_list()
+    )
+
+
+CARRIER, BUYER = 929000, 1492000
+
+
+def test_a_symbol_handed_over_in_a_merger_gives_its_earlier_days_back():
+    """The buyer took the target's symbol; the vendor files the target's whole
+    history under it. The days before the merger are the target's."""
+
+    def base():
+        made = inputs(
+            companies=[
+                company(CARRIER, "NIGHT HAULAGE INC", last_filed="2017-09-20"),
+                company(BUYER, "Night-Swiftly Holdings Inc.", last_filed="2026-11-01"),
+            ],
+            filings=[
+                filing(CARRIER, "10-K", "2017-02-20", prefix="NHL"),
+                filing(CARRIER, "8-K", "2017-09-11", items="2.01,3.01,5.01"),
+                filing(CARRIER, "15-12B", "2017-09-19"),
+                filing(BUYER, "10-K", "2017-02-20", prefix="SWFY"),
+                filing(BUYER, "10-K", "2026-02-20", prefix="NHL"),
+            ],
+            sec_maps=[sec_map("2026-12-18", (BUYER, "Night-Swiftly Holdings Inc.", "NHL", "NYSE"))],
+            vendor_rows=[vendor("NHL", "1994-10-25"), vendor("SWFY", "2010-12-16", "2017-09-08")],
+        )
+        return made
+
+    registry = master.Registry()
+    plain = master.build(base(), registry)
+    target, buyer = CARRIER * 100, BUYER * 100
+    assert master.lookup(plain.ticker_history, "NHL", date(2015, 3, 2)) == buyer  # the fault
+    made = base()
+    made.cancelled = [(BUYER, "NHL", date(2017, 9, 8), target)]
+    built = master.build(made, registry)
+    SECURITY.validate(built.security)
+    TICKER_HISTORY.validate(built.ticker_history)
+    assert built.security["sid"].sort().to_list() == plain.security["sid"].sort().to_list()
+    assert master.lookup(built.ticker_history, "NHL", date(2015, 3, 2)) == target
+    assert master.lookup(built.ticker_history, "NHL", date(2017, 9, 11)) == buyer
+    rows = {r["sid"]: r for r in built.security.to_dicts()}
+    assert (rows[target]["listed"], rows[target]["delisted"]) == (
+        date(1994, 10, 25),
+        date(2017, 9, 8),
+    )
+    assert rows[buyer]["listed"] == date(2010, 12, 16)
+    spans = {
+        (r["sid"], r["symbol"]): (r["vendor_start"], r["vendor_end"], r["method"])
+        for r in built.ticker_map.to_dicts()
+    }
+    assert spans[(target, "NHL")] == (date(1994, 10, 25), date(2017, 9, 8), "earlier_holder")
+    assert spans[(buyer, "NHL")][0] == date(2017, 9, 9)
+    assert built.stats["symbol_days_returned_to_earlier_holder"] == 1
+
+
+def test_security_types_from_names_and_ticker_shapes():
+    kind = master.security_type
+    assert kind("Visa Inc.", False, "V") == "common"  # a bare company name
+    assert kind("Berkshire Hathaway Inc.", False, "BRK-B") == "common"
+    assert kind("AT&T Inc. 5.350% Global Notes due 2066", False, "TBB") == "other"
+    assert kind("Truist Financial Corporation Depositary Shares", False, "TFC-PI") == "preferred"
+    assert kind("WaFd, Inc. - Depositary Shares", False, "WAFDP") == "preferred"
+    assert kind("Baidu, Inc. - American Depositary Shares", False, "BIDU") == "adr"
+    assert kind("Some Securities STRATS Trust", False, "GJS") == "other"
+    assert kind(None, False, "QVCGP") == "preferred"
+    # An over-the-counter line of an issuer whose shares are exchange listed.
+    assert master.shown_type("common", False, True) == "other"
+    assert master.shown_type("common", True, True) == "common"
+    assert master.shown_type("common", False, False) == "common"
+    assert master.shown_type("preferred", False, True) == "preferred"
+
+
 GONE = 20500
 
 

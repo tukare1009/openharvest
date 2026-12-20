@@ -21,28 +21,32 @@ from typing import Any
 import polars as pl
 
 from ..schemas import (
+    ACTION_PROVENANCE,
     CORPORATE_ACTION,
     FUNDAMENTAL_PIT,
     PRICE_DAILY,
     SECURITY,
+    SHARE_COUNT,
     TICKER_HISTORY,
     ContractError,
     Table,
 )
-from . import reconcile, tiingo
+from . import curated, moves, reconcile, shares, tiingo
 from .backfill import (
     REFRESH_AFTER_DAYS,
     SymbolLog,
     actions_path,
     clean_floats,
     current_prices_dir,
+    load_actions,
     load_plan,
+    load_provenance,
     quarantine_path,
     scan_prices,
 )
 from .paths import Layout
-from .store import write_json, write_text
-from .tradingdays import is_trading_day
+from .store import read_json, write_json, write_text
+from .tradingdays import is_trading_day, next_trading_day
 
 FIRST_YEAR = 2009
 TOP_SIZES = (500, 1000)
@@ -485,6 +489,435 @@ def action_section(layout: Layout, prices: pl.LazyFrame) -> dict[str, Any]:
     }
 
 
+def share_section(layout: Layout) -> dict[str, Any]:
+    """Share counts per security: coverage of the largest issuers by year,
+    before (company-level rows of ``fundamental_pit``) and after, and the
+    plausibility flags by the year a count became public."""
+    table = shares.load(layout)
+    if table.is_empty():
+        return {"present": False}
+    counts = (
+        pl.scan_parquet(layout.fundamentals / "fundamental_pit.parquet")
+        .filter(pl.col("concept").is_in(["SharesOutstanding", "PublicFloat"]))
+        .select("sid", "concept", "period_end", "available", "value")
+        .collect()
+    )
+    actions = load_actions(layout)
+    by_year, missing = shares.coverage(
+        table,
+        pl.read_parquet(layout.master / "security.parquet"),
+        counts.filter(pl.col("concept") == "PublicFloat"),
+        shares.split_rows(actions),
+        before=counts.filter((pl.col("concept") == "SharesOutstanding") & (pl.col("value") > 0)),
+    )
+    year = pl.col("available").dt.year().alias("year")
+    flags = (
+        table.group_by(year)
+        .agg(
+            pl.len().alias("counts"),
+            (pl.col("flag") == "unit_corrected").sum().alias("unit_corrected"),
+            (pl.col("flag") == "held").sum().alias("held"),
+            ((pl.col("flag") == "held") & (pl.col("final_flag") == "accepted"))
+            .sum()
+            .alias("held_then_accepted"),
+            ((pl.col("flag") == "held") & (pl.col("final_flag") == "rejected"))
+            .sum()
+            .alias("held_then_rejected"),
+            ((pl.col("flag") == "accepted") & (pl.col("final_flag") == "rejected"))
+            .sum()
+            .alias("first_count_rejected"),
+        )
+        .sort("year")
+    )
+    stats_path = layout.shares / "stats.json"
+    ambiguous = layout.shares / "ambiguous.parquet"
+    return {
+        "present": True,
+        "build": read_json(stats_path) if stats_path.exists() else {},
+        "by_source": dict(table.group_by("source").len().sort("source").iter_rows()),
+        "coverage_by_year": by_year.to_dicts(),
+        "largest_without_a_count": missing.filter(pl.col("year") == missing["year"].max())
+        .sort("float", descending=True)
+        .head(25)
+        .select("sid", "float")
+        .to_dicts()
+        if missing.height
+        else [],
+        "flags_by_year": flags.to_dicts(),
+        "securities_listed_as_ambiguous": pl.read_parquet(ambiguous).height
+        if ambiguous.exists()
+        else 0,
+    }
+
+
+def event_section(layout: Layout, prices: pl.LazyFrame) -> dict[str, Any]:
+    """Decisions from filings, exits, and the price moves no action explains."""
+    path = actions_path(layout)
+    if path is None or not path.exists():
+        return {"present": False}
+    actions = load_actions(layout)
+    notes = load_provenance(layout)
+    book = curated.Curation.load(layout.curated)
+    entries = {
+        name: {
+            "entries": len(rows),
+            "verified": sum(1 for r in rows if r.get("verified")),
+            "to_verify": sum(1 for r in rows if not r.get("verified")),
+        }
+        for name, rows in book.entries.items()
+    }
+    found = moves.unexplained(prices, actions)
+    index = layout.sec_cache / "filings.parquet"
+    if index.exists():
+        found = moves.name_events(
+            found, pl.read_parquet(index, columns=["cik", "form", "filed", "items", "accession"])
+        )
+    else:
+        found = found.with_columns(pl.lit(None, pl.String).alias("event"))
+    cause_by_year = (
+        found.group_by(pl.col("date").dt.year().alias("year"), "cause")
+        .len()
+        .pivot(on="cause", index="year", values="len")
+        .fill_null(0)
+        .sort("year")
+    )
+    # Securities whose prices stop before the store does, and how each ended.
+    last = pl.read_parquet(path.parent / "last.parquet")
+    ended = last.filter(pl.col("last_date") < pl.col("last_date").max() - pl.duration(days=10))
+    exits = actions.filter(pl.col("kind").is_in(curated.TERMINAL_KINDS)).join(
+        notes.select("action_id", "verified"), on="action_id", how="left"
+    )
+    how = (
+        pl.when(pl.col("kind").is_null())
+        .then(pl.lit("no exit row"))
+        .when(pl.col("source") == "derived:last_close")
+        .then(pl.lit("last close, not read"))
+        .when(pl.col("verified").fill_null(False))
+        .then(pl.lit("from a filing"))
+        .otherwise(pl.lit("from a filing, to verify"))
+        .alias("how")
+    )
+    table = shares.load(layout)
+    counted = ended.join(exits.select("sid", "kind", "source", "verified"), on="sid", how="left")
+    counted = counted.with_columns(how, pl.col("last_date").dt.year().alias("year"))
+    values = []
+    splits = shares.split_rows(actions)
+    for day in counted["last_date"].unique().to_list():
+        on = shares.counts_on(
+            table.filter(pl.col("sid").is_in(counted["sid"].implode())), day, splits
+        )
+        values.append(on.select("sid", "value_shares", pl.lit(day).alias("last_date")))
+    worth = pl.concat(values) if values else None
+    if worth is not None:
+        counted = counted.join(worth, on=["sid", "last_date"], how="left").with_columns(
+            (pl.col("last_close") * pl.col("value_shares")).alias("value")
+        )
+    else:
+        counted = counted.with_columns(pl.lit(None, pl.Float64).alias("value"))
+    total = float(counted.select(pl.col("value").sum()).item() or 0.0)
+    by_how = (
+        counted.group_by("how")
+        .agg(pl.len().alias("securities"), pl.col("value").sum().alias("last_value"))
+        .with_columns(
+            (pl.col("last_value") / total if total else pl.lit(None)).alias("share_of_value")
+        )
+        .sort("how")
+    )
+    ended_by_year = (
+        counted.group_by("year", "how")
+        .len()
+        .pivot(on="how", index="year", values="len")
+        .fill_null(0)
+        .sort("year")
+    )
+    return {
+        "present": True,
+        "curated": entries,
+        "actions_with_provenance": notes.height,
+        "provenance_verified": int(notes["verified"].sum()) if notes.height else 0,
+        "exits_by_kind_and_source": [
+            {"kind": k, "source": s, "rows": n}
+            for k, s, n in exits.group_by("kind", "source").len().sort("kind", "source").iter_rows()
+        ],
+        "ended_securities": counted.height,
+        "ended_by_how": by_how.to_dicts(),
+        "ended_by_year": ended_by_year.to_dicts(),
+        "ended_without_a_share_count": counted.filter(pl.col("value").is_null()).height,
+        "suspect_price_rows": prices.filter(pl.col("source") == curated.SUSPECT_PRICE)
+        .select(pl.len())
+        .collect()
+        .item(),
+        "distributions_by_source": dict(
+            actions.filter(pl.col("kind").is_in(["cash_dividend", "return_of_capital"]))
+            .group_by("source")
+            .len()
+            .sort("source")
+            .iter_rows()
+        ),
+        "unexplained_moves": found.height,
+        "unexplained_moves_securities": found["sid"].n_unique() if found.height else 0,
+        "unexplained_moves_by_cause": moves.by_cause(found),
+        "unexplained_moves_by_year": cause_by_year.to_dicts(),
+        "traded_moves": found.filter(pl.col("cause").str.starts_with("traded"))
+        .select("sid", "date", "previous", "close", pl.col("move").round(3), "cause", "event")
+        .to_dicts(),
+    }
+
+
+MERGER_BAND = (0.95, 1.05)  # what a stock merger pays against the target's last close
+VALUE_BAND = (0.5, 25.0)  # market value against the public float the company reported
+SURVIVOR_YEARS = (2010, 2015, 2020)
+CHECK_TOP = 1500
+
+
+def exit_checks(layout: Layout, prices: pl.LazyFrame, actions: pl.DataFrame) -> dict[str, Any]:
+    """Three checks on the exits, each of which should read zero.
+
+    ``date``: an exit takes effect on the trading day after the last day the
+    shares traded (the last row with volume that is not flagged). ``acquirer``:
+    the security a stock merger pays out in was a listed security, on that
+    day, of the company the filing names. ``value``: what a stock merger pays
+    (``ratio`` times the acquirer's close on the target's last day, plus
+    cash) is within ``MERGER_BAND`` of the target's last close; only deals
+    whose acquirer has prices can be checked, and the others are listed.
+    """
+    exits = actions.filter(pl.col("kind").is_in(curated.TERMINAL_KINDS))
+    real = prices.filter(
+        (pl.col("volume").fill_null(0) > 0) & (pl.col("source") != curated.SUSPECT_PRICE)
+    )
+    last = (
+        real.filter(pl.col("sid").is_in(exits["sid"].implode()))
+        .group_by("sid")
+        .agg(pl.col("date").max().alias("last_traded"), pl.col("close").sort_by("date").last())
+        .collect()
+    )
+    dated = exits.join(last, on="sid", how="left").with_columns(
+        pl.col("last_traded").map_elements(next_trading_day, return_dtype=pl.Date).alias("expected")
+    )
+    off = dated.filter(pl.col("expected").ne_missing(pl.col("ex_date")))
+    security = pl.read_parquet(layout.master / "security.parquet")
+    book = {int(e["sid"]): e for e in curated.Curation.load(layout.curated).entries["terminal"]}
+    alive = {
+        r["sid"]: (r["listed"], r["delisted"])
+        for r in security.select("sid", "listed", "delisted").iter_rows(named=True)
+    }
+    wrong, unpriced, deals = [], [], []
+    priced = set(prices.select("sid").unique().collect()["sid"].to_list())
+    stock = dated.filter(pl.col("kind") == "merger_stock")
+    for row in stock.iter_rows(named=True):
+        other, day = row["other_sid"], row["ex_date"]
+        listed, delisted = alive.get(other, (None, date.min))
+        named = (book.get(row["sid"]) or {}).get("acquirer")
+        fits = (
+            other in alive
+            and (listed is None or listed <= day)
+            and (delisted is None or delisted >= day)
+        )
+        if not (fits and named):
+            wrong.append({"sid": row["sid"], "other_sid": other, "ex_date": day, "named": named})
+        if other not in priced:
+            unpriced.append({"sid": row["sid"], "other_sid": other, "acquirer": named})
+            continue
+        theirs = (
+            prices.filter((pl.col("sid") == other) & (pl.col("date") <= row["last_traded"]))
+            .sort("date")
+            .select("close")
+            .last()
+            .collect()
+        )
+        if theirs.is_empty() or row["close"] is None:
+            continue
+        paid = row["ratio"] * theirs["close"][0] + (row["cash"] or 0.0)
+        deals.append(
+            {
+                "sid": row["sid"],
+                "ex_date": day,
+                "last_close": row["close"],
+                "paid": round(paid, 4),
+                "paid_over_close": round(paid / row["close"], 4),
+            }
+        )
+    outside = [d for d in deals if not MERGER_BAND[0] <= d["paid_over_close"] <= MERGER_BAND[1]]
+    return {
+        "exits": exits.height,
+        "exits_whose_date_disagrees_with_the_last_traded_day": off.height,
+        "date_disagreements": off.select("sid", "kind", "ex_date", "last_traded").to_dicts(),
+        "stock_mergers": stock.height,
+        "wrong_or_unnamed_acquirer": len(wrong),
+        "acquirer_failures": wrong,
+        "stock_mergers_with_an_unpriced_acquirer": unpriced,
+        "stock_mergers_valued": deals,
+        "stock_mergers_outside_the_band": len(outside),
+    }
+
+
+def survivorship(
+    layout: Layout, prices: pl.LazyFrame, floats: pl.DataFrame
+) -> list[dict[str, Any]]:
+    """Of the 500 largest issuers by public float in each of ``SURVIVOR_YEARS``:
+    how many have a security in the master, how many have prices, how many
+    have ended since, and how many of those have prices. A backtest started
+    in a year where ``ended_priced`` is far below ``ended_since`` holds mostly
+    the companies that survived."""
+    security = pl.read_parquet(layout.master / "security.parquet").with_columns(
+        (pl.col("sid") // 100).cast(pl.Int64).alias("cik")
+    )
+    common = security.filter(pl.col("security_type").is_in(["common", "adr"]))
+    known = set(security["cik"].to_list())
+    ended = dict(
+        common.group_by("cik")
+        .agg(
+            pl.col("delisted").max().alias("end"),
+            pl.col("delisted").is_not_null().all().alias("gone"),
+        )
+        .select("cik", pl.when(pl.col("gone")).then(pl.col("end")).alias("end"))
+        .iter_rows()
+    )
+    priced = set(
+        prices.select((pl.col("sid") // 100).cast(pl.Int64).alias("cik"))
+        .unique()
+        .collect()["cik"]
+        .to_list()
+    )
+    rows = []
+    for year in SURVIVOR_YEARS:
+        day = date(year, 6, 30)
+        top = floats.filter((pl.col("year") == year) & (pl.col("rank") <= 500))["cik"].to_list()
+        # Issuers with any security listed on the day (not one that listed
+        # later or had already gone: those floats belong to an earlier filer
+        # or are misreported).
+        then = set(
+            security.filter(
+                (pl.col("listed") <= day)
+                & (pl.col("delisted").is_null() | (pl.col("delisted") > day))
+            )["cik"].to_list()
+        )
+        held = [c for c in top if c in then]
+        since = [c for c in held if ended.get(c) is not None and ended[c] > day]
+        rows.append(
+            {
+                "year": year,
+                "top500": len(top),
+                "with_a_security": sum(c in known for c in top),
+                "listed_that_day": len(held),
+                "priced": sum(c in priced for c in held),
+                "ended_since": len(since),
+                "ended_priced": sum(c in priced for c in since),
+            }
+        )
+    return rows
+
+
+def value_check(
+    layout: Layout, prices: pl.LazyFrame, floats: pl.DataFrame, actions: pl.DataFrame
+) -> dict[str, Any]:
+    """Market value against reported public float for the priced issuers among
+    the ``CHECK_TOP`` largest of each year, at 30 June. Value is each priced
+    security's close times its ``company_shares``, summed over the issuer. A
+    ratio outside ``VALUE_BAND`` is a wrong count, a wrong float or a wrong
+    price, and is listed; a count is "covered" only if it passes this."""
+    table = shares.load(layout)
+    splits = shares.split_rows(actions)
+    by_year, listed = [], []
+    for year in years():
+        day = date(year, 6, 30)
+        top = floats.filter((pl.col("year") == year) & (pl.col("rank") <= CHECK_TOP))
+        if top.is_empty():
+            continue
+        close = (
+            prices.filter(pl.col("date").is_between(day - timedelta(days=7), day))
+            .filter(pl.col("source") != curated.SUSPECT_PRICE)
+            .group_by("sid")
+            .agg(pl.col("close").sort_by("date").last())
+            .collect()
+        )
+        counts = shares.counts_on(table, day, splits)
+        worth = (
+            close.join(counts.select("sid", "company_shares", "basis"), on="sid", how="left")
+            .with_columns((pl.col("sid") // 100).cast(pl.Int64).alias("cik"))
+            .group_by("cik")
+            .agg(
+                (pl.col("close") * pl.col("company_shares")).sum().alias("value"),
+                pl.col("company_shares").is_null().any().alias("no_count"),
+                (pl.col("basis") == "ads").any().alias("ads"),
+            )
+        )
+        both = top.select("cik", "float").join(worth, on="cik", how="inner")
+        usable = both.filter(~pl.col("no_count") & ~pl.col("ads").fill_null(False))
+        ratio = usable.with_columns((pl.col("value") / pl.col("float")).alias("value_over_float"))
+        out = ratio.filter(~pl.col("value_over_float").is_between(*VALUE_BAND))
+        by_year.append(
+            {
+                "year": year,
+                "priced": both.height,
+                "no_count": int(both["no_count"].sum()),
+                "depositary": int(both.filter(~pl.col("no_count"))["ads"].fill_null(False).sum()),
+                "checked": ratio.height,
+                "outside_band": out.height,
+                "median_value_over_float": ratio.select(
+                    pl.col("value_over_float").median().round(3)
+                ).item(),
+            }
+        )
+        listed += (
+            out.with_columns(pl.lit(year).alias("year"))
+            .select("year", "cik", "float", "value", pl.col("value_over_float").round(3))
+            .to_dicts()
+        )
+    return {"by_year": by_year, "outside_band": listed}
+
+
+def checks_section(layout: Layout, prices: pl.LazyFrame) -> dict[str, Any]:
+    """Invariants a consumer relies on, generated from the store."""
+    path = actions_path(layout)
+    if path is None or not path.exists():
+        return {"present": False}
+    actions = load_actions(layout)
+    fundamentals = (
+        pl.scan_parquet(layout.fundamentals / "fundamental_pit.parquet")
+        .filter(pl.col("concept").is_in(["PublicFloat", "Assets"]))
+        .collect()
+    )
+    floats = clean_floats(fundamentals).with_columns(
+        pl.col("value").rank("ordinal", descending=True).over("year").alias("rank"),
+        pl.col("value").alias("float"),
+    )
+    security = pl.read_parquet(layout.master / "security.parquet")
+    latest = floats.filter(pl.col("year") == floats["year"].max()).filter(
+        pl.col("rank") <= CHECK_TOP
+    )
+    types = (
+        security.filter(pl.col("delisted").is_null())
+        .with_columns((pl.col("sid") // 100).cast(pl.Int64).alias("cik"))
+        .join(latest.select("cik"), on="cik", how="semi")
+        .group_by("security_type")
+        .len()
+        .sort("security_type")
+    )
+    factors = actions.filter(pl.col("source").str.ends_with("adjustment_factor")).sort(
+        "ex_date", "sid"
+    )
+    out: dict[str, Any] = {
+        "present": True,
+        "exits": exit_checks(layout, prices, actions),
+        "survivorship": survivorship(layout, prices, floats),
+        "listed_security_types_of_the_largest": dict(types.iter_rows()),
+        "vendor_factors_that_are_not_splits": factors.select("sid", "ex_date", "ratio").to_dicts(),
+    }
+    if shares.share_count_path(layout).exists():
+        out["market_value_against_float"] = value_check(layout, prices, floats, actions)
+        table = shares.load(layout)
+        held = table.filter((pl.col("flag") == "held") & (pl.col("final_flag") == "accepted"))
+        lag = (pl.col("final_from") - pl.col("available")).dt.total_days()
+        out["held_counts"] = {
+            "held_then_accepted": held.height,
+            "days_held_median": held.select(lag.median()).item(),
+            "days_held_p90": held.select(lag.quantile(0.9)).item(),
+            "days_held_max": held.select(lag.max()).item(),
+        }
+    return out
+
+
 def build(layout: Layout) -> dict[str, Any]:
     prices_dir = current_prices_dir(layout)
     contracts: dict[str, Any] = {
@@ -496,7 +929,14 @@ def build(layout: Layout) -> dict[str, Any]:
         "corporate_action": validate_file(CORPORATE_ACTION, prices_dir / "corporate_action.parquet")
         if prices_dir is not None
         else {"present": False},
+        "action_provenance": validate_file(
+            ACTION_PROVENANCE, prices_dir / "action_provenance.parquet"
+        )
+        if prices_dir is not None
+        else {"present": False},
     }
+    if shares.share_count_path(layout).exists():  # built by its own step, after the others
+        contracts["share_count"] = validate_file(SHARE_COUNT, shares.share_count_path(layout))
     # One file per year, each validated on its own. The key includes the date,
     # so a key cannot repeat across files: valid parts make a valid table.
     parts = sorted(prices_dir.glob("year=*.parquet")) if prices_dir is not None else []
@@ -524,6 +964,13 @@ def build(layout: Layout) -> dict[str, Any]:
     )
     report["prices"] = price_section(layout, prices)
     report["actions"] = action_section(layout, prices)
+    report["events"] = event_section(layout, prices)
+    report["checks"] = (
+        checks_section(layout, prices) if have_master and have_fundamentals else {"present": False}
+    )
+    report["shares"] = (
+        share_section(layout) if have_master and have_fundamentals else {"present": False}
+    )
     report["universe"] = (
         universe_section(layout, prices)
         if have_master and have_fundamentals
@@ -634,6 +1081,130 @@ def to_markdown(report: dict[str, Any]) -> str:
             "stored as given.",
             "",
             table(actions["largest"]),
+        ]
+    events = report.get("events", {})
+    if events.get("present"):
+        out += [
+            "## Decisions from filings, exits and unexplained moves",
+            "",
+            "Curated entries (`data/curated`): "
+            + json.dumps(events["curated"])
+            + f". Action rows with provenance: {events['actions_with_provenance']} "
+            f"({events['provenance_verified']} verified against the filing).",
+            "",
+            "Exit rows: " + json.dumps(events["exits_by_kind_and_source"]),
+            "",
+            f"Securities whose prices end before the store does: {events['ended_securities']} "
+            f"({events['ended_without_a_share_count']} with no share count at the end, so "
+            "no value). `last_value` is the last close times the shares then in force.",
+            "",
+            table(events["ended_by_how"]),
+            table(events["ended_by_year"]),
+            f"Closes flagged `suspect_price`: {events['suspect_price_rows']}. Distributions by "
+            "source: " + json.dumps(events["distributions_by_source"]) + ".",
+            "",
+            f"Daily moves outside {moves.BAND} that no action explains: "
+            f"{events['unexplained_moves']} in {events['unexplained_moves_securities']} "
+            "securities. By cause (rules in `data/moves.py`): "
+            + json.dumps(events["unexplained_moves_by_cause"]),
+            "",
+            table(events["unexplained_moves_by_year"]),
+            "Moves on a day with volume and no recorded action. None is taken as real on "
+            "that ground: each is named by the issuer's own 8-K filed around the day, or "
+            "listed as having no event found.",
+            "",
+            table(events["traded_moves"]),
+        ]
+    checks = report.get("checks", {})
+    if checks.get("present"):
+        exits = checks["exits"]
+        out += [
+            "## Invariants",
+            "",
+            "Each count below should read zero.",
+            "",
+            f"- Exits whose date is not the trading day after the last traded day: "
+            f"{exits['exits_whose_date_disagrees_with_the_last_traded_day']} of {exits['exits']}. "
+            + json.dumps(exits["date_disagreements"], default=str),
+            f"- Stock mergers whose `other_sid` was not a listed security of the named "
+            f"acquirer on the day: {exits['wrong_or_unnamed_acquirer']} of "
+            f"{exits['stock_mergers']}. " + json.dumps(exits["acquirer_failures"], default=str),
+            f"- Stock mergers paying outside {MERGER_BAND} of the target's last close: "
+            f"{exits['stock_mergers_outside_the_band']} of {len(exits['stock_mergers_valued'])} "
+            "that can be valued.",
+            "",
+            table(exits["stock_mergers_valued"]),
+            "Stock mergers that cannot be valued because the acquirer has no prices "
+            "(fetch these first): " + json.dumps(exits["stock_mergers_with_an_unpriced_acquirer"]),
+            "",
+        ]
+        built = report.get("shares", {}).get("build", {})
+        if built:
+            out += [
+                "Share counts: " + json.dumps(built.get("invariants", {})) + ". Issuers with a "
+                "class counted twice on each check day: "
+                + json.dumps(built.get("double_counts", {}))
+                + ". Securities whose count on a day changes when everything filed after that "
+                "day is removed (look-ahead): "
+                + json.dumps(built.get("truncation_differences", "not run"))
+                + ".",
+                "",
+                "Issuers whose classes together exceed the company count by more than the "
+                "band (a check from outside the rule; what remains should be issuers whose "
+                "cover page counts one class, and `near_twice` is where a missed total would "
+                "show): "
+                + json.dumps(built.get("classes_over_the_company_count", "not run"))
+                + ".",
+                "",
+            ]
+        if "market_value_against_float" in checks:
+            worth = checks["market_value_against_float"]
+            out += [
+                f"Market value against reported public float, priced issuers among the "
+                f"{CHECK_TOP} largest, 30 June of each year; outside {VALUE_BAND} is listed.",
+                "",
+                table(worth["by_year"]),
+                table(worth["outside_band"]),
+                "Counts held when they became public and accepted later: "
+                + json.dumps(checks["held_counts"]),
+                "",
+            ]
+        out += [
+            "## Survivorship",
+            "",
+            "Of the 500 largest issuers by public float in each year. A backtest started "
+            "before `ended_priced` is close to `ended_since` is survivor-biased: it holds "
+            "the companies that are still listed and few of those that were bought, failed "
+            "or went private.",
+            "",
+            table(checks["survivorship"]),
+            "Listed security types of the largest issuers today: "
+            + json.dumps(checks["listed_security_types_of_the_largest"]),
+            "",
+            "Vendor adjustment factors that are not split ratios (they restate no share "
+            "count): " + json.dumps(checks["vendor_factors_that_are_not_splits"], default=str),
+            "",
+        ]
+    counted = report.get("shares", {})
+    if counted.get("present"):
+        out += [
+            "## Share counts per security",
+            "",
+            "Rows by source: " + json.dumps(counted["by_source"]) + ". Securities listed as "
+            f"ambiguous: {counted['securities_listed_as_ambiguous']}.",
+            "",
+            "Coverage at each 30 June of the common securities of the largest issuers by "
+            "public float. `own`: the security's own class count is in force; `any`: that "
+            "or the company total; `before`: any company-level count had been filed "
+            "(the old reader); `before_fresh`: one no older than 550 days.",
+            "",
+            table(counted["coverage_by_year"]),
+            "Largest without a count in the latest year: "
+            + json.dumps(counted["largest_without_a_count"]),
+            "",
+            "Flags by the year a count became public:",
+            "",
+            table(counted["flags_by_year"]),
         ]
     universe = report["universe"]
     if universe.get("by_year"):

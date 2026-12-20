@@ -238,6 +238,7 @@ class Vendor:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.refuse_after: int | None = None
+        self.refusal: tuple[int, bytes] = (429, b"Too Many Requests")
         self.prices = {
             "BIG": price_csv(
                 D("2012-01-03"),
@@ -255,7 +256,8 @@ class Vendor:
     def __call__(self, url: str, headers, timeout) -> http.Response:
         self.calls.append(url)
         if self.refuse_after is not None and len(self.calls) > self.refuse_after:
-            return http.Response(429, {}, b"Too Many Requests", 17)
+            status, said = self.refusal
+            return http.Response(status, {}, said, len(said))
         symbol = url.split("/daily/")[1].split("/")[0].split("?")[0]
         if "/prices" in url:
             body = self.prices.get(symbol)
@@ -303,9 +305,10 @@ def run(layout, client, todo, **kwargs):
 
 def test_largest_companies_come_first_dead_ones_included(market):
     planned = backfill.load_plan(market)
-    assert [t.symbol for t in planned] == ["BIG", "DEAD", "RUSE", "SML"]
+    # Ended symbols of the largest companies first, then the listed ones.
+    assert [t.symbol for t in planned] == ["DEAD", "RUSE", "BIG", "SML"]
     # Not planned: the preferred share, and the row hidden behind a reused ticker.
-    assert [t.rank for t in planned] == [1, 2, 3, 4]
+    assert [t.rank for t in planned] == [2, 3, 1, 4]
     first = backfill.load_plan(market, first_ciks=(SMALL,))
     assert [t.symbol for t in first][0] == "SML"
 
@@ -350,8 +353,10 @@ def test_every_company_once_among_the_largest_comes_before_all_others(monkeypatc
     )
     planned = backfill.plan(ticker_map, security, facts)
     order = [t.sid // 100 for t in planned]
-    # Best yearly rank first; of two that were second, the more recent year first.
-    assert order == [top, lately, once, margin, plain, never]
+    # ``once`` has ended: a backtest without it holds only survivors, so it is
+    # fetched before the listed ones. Those follow by how much of the index
+    # they were, over the years they were in it.
+    assert order == [once, top, lately, margin, plain, never]
     assert [t.tier for t in planned] == [0, 0, 0, 1, 2, 2]
     tiers = [t.tier for t in planned]
     assert tiers == sorted(tiers)  # nothing outside a tier precedes anything inside it
@@ -360,12 +365,19 @@ def test_every_company_once_among_the_largest_comes_before_all_others(monkeypatc
         t.sid // 100 for t in backfill.plan(ticker_map, security, facts, first_ciks=(never,))
     ] == [
         never,
+        once,
         top,
         lately,
-        once,
         margin,
         plain,
     ]
+    # A security that a recorded stock merger pays out in comes before all of
+    # them, however small its company.
+    paid_in = backfill.plan(ticker_map, security, facts, acquirers=(primary_sid(plain),))
+    assert [t.sid // 100 for t in paid_in] == [plain, once, top, lately, margin, never]
+    weights = dict(backfill.float_ranks(facts).select("cik", "weight_years").iter_rows())
+    assert weights[top] == pytest.approx(9 / 17 + 9 / 17 + 9 / 17)
+    assert weights[once] == pytest.approx(8 / 17) and weights[plain] == 0.0
 
 
 def test_a_misreported_float_does_not_jump_the_queue():
@@ -395,7 +407,7 @@ def test_a_run_fetches_checks_and_records_each_symbol(market):
     assert outcome == {"BIG": "ok", "DEAD": "ok", "RUSE": "name_mismatch", "SML": "ok"}
     # The unconfirmed links cost one name lookup each; the mismatch cost no price request.
     kinds = [("prices" if "/prices" in u else "meta") for u in vendor_.calls]
-    assert kinds == ["prices", "meta", "prices", "meta", "prices"]
+    assert kinds == ["meta", "prices", "meta", "prices", "prices"]
     assert result["requests_this_run"] == 5
     assert tiingo.latest_raw(market.tiingo, "prices", "RUSE") is None
 
@@ -435,6 +447,54 @@ def test_a_refusal_stops_the_run_and_blocks_the_next(market):
     assert again["stopped"].startswith("budget: cooling off") and len(vendor_.calls) == 2
 
 
+def test_the_monthly_symbol_allowance_stops_new_symbols_until_the_month_turns(market):
+    """The vendor's refusal of a 501st symbol is not a rate limit: asking again
+    in an hour gets the same answer. Nothing more is sent for a new symbol
+    until the first of the next month; a symbol already served this month
+    can still be updated; the run says when new symbols resume."""
+    vendor_ = Vendor()
+    vendor_.refuse_after = 2  # DEAD's name and prices are served; RUSE is refused
+    vendor_.refusal = (
+        200,
+        b'{"detail": "You have run over your 500 symbol look up for this month. Please upgrade."}',
+    )
+    result = run(market, make_client(market, vendor_), tasks(market), max_requests=50)
+    assert (
+        result["stopped"] == "monthly symbol allowance used; new symbols resume on 2027-01-01 UTC"
+    )
+    assert result["new_symbols_resume"] == "2027-01-01"
+    assert len(vendor_.calls) == 3
+    # An hour later, and three weeks later: no request at all, and no cool-off.
+    for later in (NOW + timedelta(hours=1), NOW.replace(day=28)):
+        ledger = tiingo.Ledger(market.tiingo, tiingo.Budget(per_hour=100), now=lambda at=later: at)
+        client = tiingo.Client(market.tiingo, "test-token", ledger, transport=vendor_)
+        again = backfill.run(
+            market,
+            client,
+            tasks(market),
+            NAMES,
+            max_requests=50,
+            start=START,
+            say=lambda _: None,
+            now=lambda at=later: at,
+        )
+        assert again["stopped"].startswith("monthly symbol allowance used")
+        assert again["requests_this_run"] == 0 and len(vendor_.calls) == 3
+        assert ledger.usage().refused_until is None
+        ledger.check(0)  # other work is not blocked
+        ledger.check(0, "DEAD")  # served this month: may be asked again
+        with pytest.raises(tiingo.SymbolAllowanceUsed):
+            ledger.check(0, "SML")
+    # On the first of the next month new symbols are asked for again.
+    turned = datetime(2027, 1, 1, 0, 5, tzinfo=UTC)
+    ledger = tiingo.Ledger(market.tiingo, tiingo.Budget(per_hour=100), now=lambda: turned)
+    assert ledger.usage().symbols_until is None
+    ledger.check(0, "SML")
+    assert tiingo.next_month(datetime(2015, 12, 31, 23, 59, tzinfo=UTC)) == datetime(
+        2016, 1, 1, tzinfo=UTC
+    )
+
+
 def test_the_budget_stops_a_run_before_it_sends(market):
     vendor_ = Vendor()
     client = make_client(market, vendor_, tiingo.Budget(per_hour=1))
@@ -462,6 +522,7 @@ def test_compaction_writes_contract_tables_and_a_delisting(market):
     assert stats["priced_securities"] == 3 and stats["price_rows"] == prices.height
     # Prices, events and quarantined rows of one build live in one folder.
     assert sorted(p.name for p in backfill.current_prices_dir(market).iterdir()) == [
+        "action_provenance.parquet",
         "corporate_action.parquet",
         "last.parquet",
         "manifest.json",
@@ -497,6 +558,53 @@ def test_compaction_writes_contract_tables_and_a_delisting(market):
     assert len(list(market.prices.glob("v-*"))) == 2
 
 
+def test_an_exit_read_from_a_filing_replaces_the_derived_delisting(market):
+    from openharvest.data import curated
+
+    run(market, make_client(market, Vendor()), tasks(market), max_requests=50)
+    before = backfill.compact(market)
+    sid = primary_sid(DEAD)
+    last = backfill.load_prices(market).filter(pl.col("sid") == sid)["date"].max()
+    book = curated.Curation()
+    book.add(
+        "terminal",
+        {
+            "sid": sid,
+            "ex_date": str(last),  # the vendor's last row is a stale quote after the close
+            "kind": "merger_cash",
+            "cash": 12.5,
+            "form": "8-K",
+            "accession": "0000-15-000009",
+            "url": None,
+            "note": "Each share was converted into the right to receive $12.50 in cash.",
+            "verified": True,
+        },
+    )
+    book.save(market.curated)
+    stats = backfill.compact(market)
+    # Only the security the decision is about is parsed again.
+    assert stats["securities_parsed"] == 1 and stats["securities_carried_over"] == 2
+    assert stats["exits_from_filings"] == 1 and stats["delistings_derived"] == 0
+    # The stale row has volume: it is kept and flagged, never dropped.
+    assert stats["rows_dropped_after_exit"] == 0 and stats["rows_flagged_after_exit"] == 1
+    assert stats["price_rows"] == before["price_rows"]
+    actions = backfill.load_actions(market).filter(pl.col("sid") == sid)
+    exits = actions.filter(pl.col("kind").is_in(["merger_cash", "delisting"]))
+    assert exits.select("kind", "cash", "source").rows() == [("merger_cash", 12.5, "sec:8-K")]
+    notes = backfill.load_provenance(market)
+    assert notes["action_id"].to_list() == exits["action_id"].to_list()
+    assert notes["accession"].to_list() == ["0000-15-000009"]
+    prices = backfill.load_prices(market)
+    kept = prices.filter((pl.col("sid") == sid) & (pl.col("date") == last))
+    assert kept["source"].to_list() == [curated.SUSPECT_PRICE]
+    # Running again changes nothing and parses nothing.
+    again = backfill.compact(market)
+    assert again["securities_parsed"] == 0 and again["exits_from_filings"] == 1
+    assert backfill.load_prices(market).equals(prices)
+    assert backfill.load_actions(market).filter(pl.col("sid") == sid).equals(actions)
+    assert backfill.load_provenance(market).equals(notes)
+
+
 def test_a_failed_compaction_leaves_the_old_tables_in_place(market, monkeypatch):
     run(market, make_client(market, Vendor()), tasks(market), max_requests=50)
     backfill.compact(market)
@@ -518,12 +626,122 @@ def test_two_symbols_for_one_security_are_stitched_without_double_days():
     def frame(first: str, last: str, close: float) -> pl.DataFrame:
         return tiingo.parse_prices(price_csv(D(first), D(last), level=close), 7).prices
 
-    old, new = frame("2012-01-03", "2012-03-30", 10.0), frame("2012-03-01", "2012-06-29", 30.0)
-    joined, dropped = backfill.stitch([(D("2012-03-30"), old), (D("2012-06-29"), new)])
+    # The same history filed under two symbols: closes agree to within 2%.
+    old, new = frame("2012-01-03", "2012-03-30", 30.0), frame("2012-03-01", "2012-06-29", 30.5)
+    joined, dropped, disagreed = backfill.stitch([(D("2012-03-30"), old), (D("2012-06-29"), new)])
     PRICE_DAILY.conform(joined)
-    assert dropped == 22  # trading days in March 2012
+    assert dropped == 22 and disagreed == 0  # trading days in March 2012
     march = joined.filter(pl.col("date") == D("2012-03-15"))["close"][0]
-    assert march > 29  # the later symbol wins where both have the day
+    theirs = new.filter(pl.col("date") == D("2012-03-15"))["close"][0]
+    assert march == theirs  # the later symbol wins where both have the day
+
+
+def test_symbols_that_disagree_keep_the_earlier_symbol_through_its_end():
+    def frame(first: str, last: str, close: float) -> pl.DataFrame:
+        return tiingo.parse_prices(price_csv(D(first), D(last), level=close), 7).prices
+
+    # The later symbol carried another company's shares before the handover.
+    old, new = frame("2012-01-03", "2012-03-30", 10.0), frame("2012-03-01", "2012-06-29", 30.0)
+    joined, dropped, disagreed = backfill.stitch([(D("2012-03-30"), old), (D("2012-06-29"), new)])
+    PRICE_DAILY.conform(joined)
+    assert dropped == 22 and disagreed == 22
+    assert joined.filter(pl.col("date") == D("2012-03-15"))["close"][0] < 11
+    assert joined.filter(pl.col("date") == D("2012-04-02"))["close"][0] > 29
+    assert joined["date"].n_unique() == joined.height
+
+
+def test_the_line_between_agreeing_and_disagreeing_symbols():
+    def frame(first: str, last: str, close: float) -> pl.DataFrame:
+        return tiingo.parse_prices(price_csv(D(first), D(last), level=close), 7).prices
+
+    def conflict(later_level: float) -> int:
+        old, new = (
+            frame("2012-01-03", "2012-03-30", 30.0),
+            frame("2012-03-01", "2012-06-29", later_level),
+        )
+        return backfill.stitch([(D("2012-03-30"), old), (D("2012-06-29"), new)])[2]
+
+    # Ten percent apart is two securities, not one filed twice: a rule that
+    # let it pass would splice another company's prices in. One percent is
+    # rounding between two copies of the same history, and must not fire.
+    assert conflict(33.0) == 22 and conflict(27.0) == 22
+    assert conflict(30.7) == 0 and conflict(30.1) == 0  # the older file is at 30.4 by March
+    assert 0.015 < backfill.STITCH_AGREE < 0.05
+    # Symbols that do not overlap are simply joined.
+    apart = backfill.stitch(
+        [
+            (D("2012-02-29"), frame("2012-01-03", "2012-02-29", 30.0)),
+            (D("2012-06-29"), frame("2012-03-01", "2012-06-29", 90.0)),
+        ]
+    )
+    assert apart[1:] == (0, 0)
+
+
+def test_one_vendor_file_that_holds_two_securities_is_cut_by_date(tmp_path):
+    """Shares cancelled under a symbol the new shares kept: the master gives
+    the old shares the days to the cancellation and the new shares the rest."""
+    layout = Layout(tmp_path)
+    stored(
+        layout, 700, "DEEP", price_csv(D("2012-01-03"), D("2012-06-29"), level=3.0), "2012-06-29"
+    )
+    layout.master.mkdir(parents=True, exist_ok=True)
+    row = {"ticker": "DEEP", "symbol": "DEEP", "status": "confirmed", "shadowed": False}
+    pl.DataFrame(
+        [
+            {
+                **row,
+                "sid": 701,
+                "vendor_start": D("2012-01-03"),
+                "vendor_end": D("2012-03-30"),
+                "method": "old_shares",
+            },
+            {
+                **row,
+                "sid": 700,
+                "vendor_start": D("2012-03-31"),
+                "vendor_end": D("2012-06-29"),
+                "method": "snapshot",
+            },
+        ]
+    ).cast({"sid": pl.Int32}).write_parquet(layout.master / "ticker_map.parquet")
+    stats = backfill.compact(layout)
+    prices = backfill.load_prices(layout)
+    spans = {
+        sid: (rows["date"].min(), rows["date"].max()) for (sid,), rows in prices.group_by("sid")
+    }
+    assert spans == {
+        701: (D("2012-01-03"), D("2012-03-30")),
+        700: (D("2012-04-02"), D("2012-06-29")),
+    }
+    assert (
+        stats["priced_securities"] == 2 and prices.height == prices.unique(["sid", "date"]).height
+    )
+
+
+def test_the_stale_tail_of_an_ended_security_is_dropped_and_dates_its_exit(tmp_path):
+    """The vendor repeats the last close with no volume after trading stops.
+    For a security the master says has ended those rows go, and the derived
+    delisting falls on the trading day after the last day with volume. A
+    listed security's quiet days are left alone."""
+    body = price_csv(D("2015-06-01"), D("2015-06-30"), level=20.0)
+    lines = body.decode().splitlines()
+    quiet = [",".join([*ln.split(",")[:5], "0", *ln.split(",")[6:]]) for ln in lines[-3:]]
+    body = ("\n".join([*lines[:-3], *quiet]) + "\n").encode()
+    layout = Layout(tmp_path)
+    stored(layout, 700, "GONE", body, "2015-06-30")
+    stored(layout, 800, "HERE", body, "2015-06-30")
+    layout.master.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {"sid": [700, 800], "delisted": [D("2015-06-30"), None]},
+        schema={"sid": pl.Int32, "delisted": pl.Date},
+    ).write_parquet(layout.master / "security.parquet")
+    stats = backfill.compact(layout)
+    prices = backfill.load_prices(layout)
+    last = {sid: rows["date"].max() for (sid,), rows in prices.group_by("sid")}
+    assert last == {700: D("2015-06-25"), 800: D("2015-06-30")}
+    assert stats["stale_rows_dropped_at_the_end"] == 3
+    gone = backfill.load_actions(layout).filter(pl.col("kind") == "delisting")
+    assert gone.select("sid", "ex_date").rows() == [(700, D("2015-06-26"))]
 
 
 def test_dates_match_rule():
@@ -722,6 +940,60 @@ def test_float_check_flags_prices_of_the_wrong_size(market):
 # --- the quality report ------------------------------------------------------------
 
 
+def test_exit_checks_catch_a_wrong_date_a_wrong_acquirer_and_a_wrong_value(tmp_path):
+    """Each of the three exit invariants reads zero on a right exit and one
+    on the mistake it is there to catch."""
+    layout = Layout(tmp_path)
+    layout.master.mkdir(parents=True)
+    pl.DataFrame(
+        {
+            "sid": [700, 800, 900],
+            "listed": [D("2010-01-04")] * 2 + [D("2016-01-04")],
+            "delisted": [D("2015-06-30"), None, None],
+        },
+        schema={"sid": pl.Int32, "listed": pl.Date, "delisted": pl.Date},
+    ).write_parquet(layout.master / "security.parquet")
+    days = [D("2015-06-26"), D("2015-06-29"), D("2015-06-30")]
+    prices = pl.DataFrame(
+        {
+            "sid": [700] * 3 + [800] * 3,
+            "date": days * 2,
+            "close": [39.0, 39.5, 40.0, 19.0, 19.6, 20.0],
+            "volume": [1000, 1000, 1000, 5000, 5000, 5000],
+            "source": ["tiingo"] * 6,
+        },
+        schema_overrides={"sid": pl.Int32},
+    ).lazy()
+
+    def exits(day: str, other: int, ratio: float) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "sid": [700],
+                "kind": ["merger_stock"],
+                "ex_date": [D(day)],
+                "ratio": [ratio],
+                "cash": [10.0],
+                "other_sid": [other],
+            },
+            schema_overrides={"sid": pl.Int32, "other_sid": pl.Int32},
+        )
+
+    def read(day: str = "2015-07-01", other: int = 800, ratio: float = 1.5) -> dict:
+        return report.exit_checks(layout, prices, exits(day, other, ratio))
+
+    right = read()  # 1.5 x 20 + 10 = 40, the day after the last traded day
+    assert right["exits_whose_date_disagrees_with_the_last_traded_day"] == 0
+    assert right["stock_mergers_outside_the_band"] == 0
+    assert right["stock_mergers_valued"][0]["paid_over_close"] == 1.0
+    # No filing names the acquirer in this fixture: that alone is a failure.
+    assert right["wrong_or_unnamed_acquirer"] == 1
+    assert read(day="2015-07-10")["exits_whose_date_disagrees_with_the_last_traded_day"] == 1
+    assert read(ratio=2.0)["stock_mergers_outside_the_band"] == 1
+    late = read(other=900)  # a security that did not exist on the day
+    assert late["acquirer_failures"][0]["other_sid"] == 900
+    assert late["stock_mergers_with_an_unpriced_acquirer"][0]["other_sid"] == 900
+
+
 def test_report_validates_every_table_and_counts_what_is_there(market):
     run(market, make_client(market, Vendor()), tasks(market), max_requests=50)
     backfill.compact(market)
@@ -732,8 +1004,17 @@ def test_report_validates_every_table_and_counts_what_is_there(market):
         "ticker_history",
         "price_daily",
         "corporate_action",
+        "action_provenance",
         "fundamental_pit",
     }
+    # The follow-up sections are computed from the same tables.
+    ended = {r["how"]: r["securities"] for r in result["events"]["ended_by_how"]}
+    # The fixture's two listed histories stop in 2013 with no exit recorded.
+    assert ended == {"no exit row": 2}
+    assert sum(ended.values()) == result["events"]["ended_securities"]
+    assert result["events"]["unexplained_moves"] == 0
+    assert result["shares"] == {"present": False}  # not built in this fixture
+    assert "Decisions from filings" in report.to_markdown(result)
     assert result["prices"]["securities"] == 3
     assert result["actions"]["by_kind"] == {"cash_dividend": 1, "delisting": 1, "split": 1}
     assert result["actions"]["large_cash_dividends"] == 0  # 0.25 on a price near 50
@@ -1019,11 +1300,16 @@ def test_listed_symbols_are_updated_once_nothing_is_left_to_fetch(market):
     stats = backfill.compact(market)
     after = backfill.load_prices(market)
     assert after.height == before.height + 2 and after["date"].max() == D("2014-01-03")
-    assert stats["securities_parsed"] == 1 and stats["suspect_distributions"] == 1
-    # The payout is judged against the close stored before the update began.
+    assert stats["securities_parsed"] == 1
+    # The payout is judged against the close stored before the update began:
+    # a third of the price, so not an ordinary dividend. The close fell by
+    # the amount, so value did leave the share (see ``curated``).
+    assert stats["suspect_distributions"] == 0
+    assert stats["distributions_confirmed_by_price"] == 1
     actions = backfill.load_actions(market)
     payout = actions.filter(pl.col("ex_date") == D("2014-01-03"))
-    assert payout["source"].to_list() == ["tiingo:suspect_distribution"]
+    assert payout["source"].to_list() == ["tiingo:distribution_confirmed"]
+    assert payout["kind"].to_list() == ["return_of_capital"]
     # Built step by step or all at once, the tables are the same.
     backfill.compact(market, full=True)
     assert backfill.load_prices(market).equals(after)

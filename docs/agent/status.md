@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-19.
+Updated 2026-12-20.
 
 ## Built
 
@@ -23,10 +23,18 @@ M4 were not reviewed a second time. Hand-overs: `data.md`, `engine.md`,
 `optimizer.md`, `risk.md`.
 
 Running on the owner's PC since 2026-12-19 (scheduled tasks, see
-`collector.md`): `openharvest-backfill` hourly (40 requests a run, index
-members first) and `openharvest-backup` nightly at 10 PM to
-`D:\Backups\openharvest`. Check progress with
+`collector.md`): `openharvest-backfill` hourly and `openharvest-backup`
+nightly at 10 PM to `D:\Backups\openharvest`. Check progress with
 `uv run python -m openharvest.data.backfill status`.
+
+**Prices are capped.** The vendor's free tier serves 500 distinct symbols a
+month and refused more on 2026-12-20 with 483 securities priced. The owner
+decided on 2026-12-20 to wait, not pay: about 500 more from 2027-01-01
+(whether the count resets by calendar month is to verify that day) and the
+rest in February. The backfill requests nothing new until then and fetches
+unpriced merger acquirers and ended top-500 names first. Until the store is
+complete a real-data backtest is survivor-biased (of 2010's top 500, 227
+priced; of the 93 that ended since, 24) and supports no performance claim.
 
 1. M6 backtester and study runner: merged (pull request 14) after an
    independent review and fixes; the fixes were not reviewed a second time.
@@ -42,35 +50,33 @@ members first) and `openharvest-backup` nightly at 10 PM to
    after tax over no harvesting when losses offset only the account's own
    gains (`netted`, the headline convention), and about 180 bp when outside
    gains are unlimited. Synthetic prices: mechanics only.
-2. M3 index: needs the backfill's index members. The 42 borderline
-   company-id changes in `master/successor_candidates.parquet` were read by
-   hand on 2026-12-19 (from memory of the events, to verify against the
-   filings before linking). Eight look like the same shares continuing one
-   for one and should be linked by the data stream: APA (6769 to 1841666),
-   AVGO (1649338 to 1730168), SBGI (912752 to 1971213), TPL (97517 to
-   1811074), GSM (1383571 to 1639877), FTI (1135152 to 1681459), ANGI
-   (1491778 to 1705110), KNX (929452 to 1492691; the new id is the former
-   Swift, so its earlier SWFT history must stay a separate security). Not
-   one for one, so they need a merger row and not a link: AM (1598968),
-   PDLB (ratio 1.3952), GYRO, PZG (a spin-off). Unknown: RNA, SUPN, PCAP.
-   The other 26 are a ticker reused by an unrelated company and are rightly
-   refused.
+2. M3 index: needs the prices above, so February. Company links from the
+   hand check were verified against filings and applied in the data
+   follow-up (pull request 17); Knight exits into Swift with no link.
 3. M4 gate is open: no real-data accuracy yet. When the panel is full, run
    `python -m openharvest.risk validate --docs`, decide on the eigenfactor
    adjustment, and re-measure the noise correction. The fit meets its 30 s
    budget at 3,000 stocks by under a second and takes 77 s at 8,000.
-4. Data follow-ups found by the risk review, for the data stream:
-   share counts per security for multi-class companies (ten securities have
-   none, among them Meta and classes of Alphabet and Berkshire); a
-   plausibility flag on filed share counts (unit errors of 1,000 and
-   1,000,000); prices with a jump and no split (sid 156789200, 2022-06-21).
-   Lists are in `data/risk/reports/` (`excluded_returns.csv`,
-   `share_counts_not_accepted.csv`).
+4. Data follow-up merged (pull request 17; reviewed, fixed, the fixes not
+   reviewed a second time): share counts per security with causal flags,
+   curated price decisions, exits from filings, typing. Its invariants are
+   generated in `data/reports/quality.md` and read zero. Next, a consumer
+   pass (exact changes in `data.md`): the risk model and backtester read
+   `shares.counts_on`, skip `suspect_price` closes, book exits into unpriced
+   acquirers at the last close, apply an exit's receipts before the
+   acquirer's same-day actions, open no position under a $1 close; refit
+   everything under `data/risk/` (stale since the rebuild); add
+   `data/curated/`, the new master JSON files and the cover-count cache to
+   the nightly backup. Known wrong, listed in `data.md`: treasury shares
+   counted for a few issuers (Schwab, Accenture), 396 unpriced first counts
+   on the wrong scale, 46 spin-offs booked as returns of capital, 12 special
+   dividends and 7 exits unverified.
 5. Before the study grid: time the optimizer with the Ledoit-Wolf baseline
    (up to 253 factors, dense).
 6. M1 gate item not met: 23 of the 34 test companies are priced end to end.
    Eight of the rest need a source that keeps reused tickers.
-7. Then M7 workbench, M8 study and site, M9 hardening.
+7. M7 workbench: in progress on branch `m7-workbench`, on synthetic results.
+   Then M8 study and site, M9 hardening.
 
 Symbols at every seam on real data are `str(sid)`. Read prices through
 `scan_prices`, never `load_prices`, at full size. The backtester refuses

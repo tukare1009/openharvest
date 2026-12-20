@@ -54,8 +54,8 @@ from typing import Any
 import polars as pl
 
 from .._env import require
-from ..schemas import CORPORATE_ACTION, PRICE_DAILY
-from . import http, tiingo
+from ..schemas import ACTION_PROVENANCE, CORPORATE_ACTION, PRICE_DAILY
+from . import curated, http, tiingo
 from .lock import LockHeld, exclusive
 from .master import CompanyLinks, cik_of, vendor_name_fits
 from .paths import Layout, load_secrets
@@ -72,7 +72,7 @@ MAX_CANDIDATES_PER_SECURITY = 2
 REFRESH_AFTER_DAYS = 7
 # Bump when ``tiingo.parse_prices`` or the stitching changes what a raw file
 # turns into: every stored security is then rebuilt, not carried over.
-PARSER_VERSION = 2
+PARSER_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -143,14 +143,21 @@ def float_ranks(fundamentals: pl.DataFrame) -> pl.DataFrame:
     years, else its only one, so one freak year cannot put it at the front.
     ``best`` is its best yearly rank from ``INDEX_FROM`` on and ``best_year``
     the latest year it held it: what decides whether an index of the largest
-    companies ever needed it.
+    companies ever needed it. ``weight_years`` is its share of the float of
+    the ``TIERS[0]`` largest, summed over the years it was among them: how
+    much of such an index it was, and for how long.
     """
     ranked = clean_floats(fundamentals).with_columns(
         pl.col("value").rank("ordinal", descending=True).over("year").cast(pl.Int64).alias("r")
     )
     counted = pl.col("year") >= INDEX_FROM
     best = pl.col("r").filter(counted).min()
+    top = counted & (pl.col("r") <= TIERS[0])
+    ranked = ranked.with_columns(
+        (pl.col("value") / pl.col("value").filter(top).sum().over("year")).alias("weight")
+    )
     return ranked.group_by("cik").agg(
+        pl.col("weight").filter(top).sum().alias("weight_years"),
         pl.col("r").sort().head(2).last().alias("rank"),
         pl.len().cast(pl.Int64).alias("years"),
         best.alias("best"),
@@ -178,13 +185,19 @@ def plan(
     fundamentals: pl.DataFrame,
     *,
     first_ciks: tuple[int, ...] = (),
+    acquirers: tuple[int, ...] = (),
 ) -> list[Task]:
     """Every symbol worth fetching, most useful first.
 
-    Order: every symbol of a company that was among the 500 largest by public
-    float in any year from ``INDEX_FROM`` (best yearly rank first, the more
-    recent year first on a tie), then those among the 1,000 largest in the
-    same order, then the rest by second-best yearly rank.
+    Order: (1) ``acquirers``: securities a recorded stock merger pays out in,
+    which an exit cannot be valued without; (2) symbols that have **ended**, of
+    companies that were among the 500 largest by public float in any year from
+    ``INDEX_FROM``: without them a backtest holds only survivors; (3) the
+    other symbols of such companies. Within (2) and within (3) the order is
+    ``weight_years``, largest first: how much of an index of the 500 largest
+    the company was, summed over its years in it. Then (4) companies among
+    the 1,000 largest (best yearly rank first, the more recent year first on
+    a tie), then (5) the rest by second-best yearly rank.
 
     Left out: securities that are not common shares or depositary shares,
     symbols the vendor has no row for, rows hidden behind a later owner of the
@@ -206,6 +219,18 @@ def plan(
         .with_columns(pl.col("rank").fill_null(unknown), pl.col("years").fill_null(0))
     )
     first = {cik: i for i, cik in enumerate(first_ciks)}
+    paid_in = set(acquirers)
+
+    def order(row: dict[str, Any], live: bool) -> tuple[Any, ...]:
+        tier = tier_of(row["best"])
+        if row["sid"] in paid_in:
+            return (0, 0, 0.0)
+        if tier == 0:
+            return (0, 2 if live else 1, -(row["weight_years"] or 0.0))
+        if tier < len(TIERS):
+            return (tier, row["best"], -(row["best_year"] or 0))
+        return (tier, row["rank"], -row["years"])
+
     list_end = ticker_map["vendor_end"].max()
     live_from = list_end - timedelta(days=10) if isinstance(list_end, date) else date.max
     tasks = [
@@ -221,13 +246,11 @@ def plan(
                 row["rank"],
                 tier_of(row["best"]),
             ),
-            (row["best"], -(row["best_year"] or 0))
-            if tier_of(row["best"]) < len(TIERS)
-            else (row["rank"], -row["years"]),
+            order(row, row["vendor_end"] >= live_from),
         )
         for row in frame.iter_rows(named=True)
     ]
-    tasks.sort(key=lambda t: (t[0], t[1].tier, t[2], t[1].sid, t[1].vendor_end, t[1].symbol))
+    tasks.sort(key=lambda t: (t[0], t[2], t[1].sid, t[1].vendor_end, t[1].symbol))
     by_sid: dict[int, list[Task]] = {}
     for _, task, _ in tasks:
         by_sid.setdefault(task.sid, []).append(task)
@@ -445,6 +468,7 @@ def run(
     counts: dict[str, int] = {}
     requests_before = client.ledger.usage().requests_total
     stopped = "nothing left to fetch"
+    waiting = ""  # set when the month's symbol allowance is used
     errors_in_a_row = 0
 
     def spent() -> int:
@@ -486,11 +510,19 @@ def run(
                     break
             body = client.prices_csv(task.symbol, start)
             parsed = tiingo.parse_prices(body, task.sid)
+        except tiingo.SymbolAllowanceUsed as err:
+            # No request was sent. New symbols wait for the month to turn;
+            # symbols already served this month can still be updated below.
+            waiting = str(err)
+            break
         except tiingo.BudgetExhausted as err:
             stopped = f"budget: {err}"
             break
         except tiingo.Refused as err:
-            stopped = f"refused by the vendor: {err}"
+            if tiingo.is_symbol_allowance(str(err)):
+                waiting = str(tiingo.SymbolAllowanceUsed(tiingo.next_month(now())))
+            else:
+                stopped = f"refused by the vendor: {err}"
             break
         except LookupError:
             note(task, "not_found")
@@ -519,7 +551,7 @@ def run(
             quarantined=parsed.quarantined.height,
         )
     if stopped == "nothing left to fetch":
-        stopped = "nothing left to fetch or update"
+        stopped = waiting or "nothing left to fetch or update"
         for task, last in stale_first(tasks, log, now()):
             if spent() >= max_requests:
                 stopped = f"slice of {max_requests} requests used"
@@ -527,10 +559,15 @@ def run(
             try:
                 body = client.update_csv(task.symbol, last + timedelta(days=1))
                 fresh = tiingo.parse_prices(body, task.sid).prices
+            except tiingo.SymbolAllowanceUsed:
+                continue  # not served this month: it waits too, and costs nothing
             except tiingo.BudgetExhausted as err:
                 stopped = f"budget: {err}"
                 break
             except tiingo.Refused as err:
+                if tiingo.is_symbol_allowance(str(err)):
+                    stopped = str(tiingo.SymbolAllowanceUsed(tiingo.next_month(now())))
+                    continue
                 stopped = f"refused by the vendor: {err}"
                 break
             except (LookupError, ValueError, OSError) as err:
@@ -545,6 +582,7 @@ def run(
     usage = client.ledger.usage()
     return {
         "stopped": stopped,
+        "new_symbols_resume": f"{usage.symbols_until:%Y-%m-%d}" if usage.symbols_until else None,
         "requests_this_run": spent(),
         "outcomes": counts,
         "requests_last_hour": usage.requests_hour,
@@ -582,6 +620,15 @@ def load_actions(layout: Layout) -> pl.DataFrame:
     return CORPORATE_ACTION.validate(pl.read_parquet(path))
 
 
+def load_provenance(layout: Layout) -> pl.DataFrame:
+    """``action_provenance`` of the current version. Empty if there is none."""
+    folder = current_prices_dir(layout)
+    path = folder / "action_provenance.parquet" if folder is not None else None
+    if path is None or not path.exists():
+        return ACTION_PROVENANCE.empty()
+    return ACTION_PROVENANCE.validate(pl.read_parquet(path))
+
+
 def load_prices(layout: Layout) -> pl.DataFrame:
     """The whole ``price_daily`` table in contract order, validated. Empty if
     nothing is built.
@@ -615,20 +662,68 @@ def scan_prices(layout: Layout) -> pl.LazyFrame:
     return pl.scan_parquet(str(folder / "year=*.parquet"))
 
 
-def stitch(pieces: list[tuple[date, pl.DataFrame]]) -> tuple[pl.DataFrame, int]:
+# Two symbols of one security that both have a close on a day are the same
+# history filed twice if the closes agree. If the typical gap is larger than
+# this they are different shares (a successor's symbol carrying its own
+# earlier history, new shares after a reorganisation).
+STITCH_AGREE = 0.02
+
+
+def stitch(pieces: list[tuple[date, pl.DataFrame]]) -> tuple[pl.DataFrame, int, int]:
     """Join one security's price histories from several symbols.
 
-    Where two symbols cover the same day (a ticker change the vendor filed both
-    ways), the symbol whose history ends later wins. Returns the joined table
-    and the number of overlapping days dropped.
+    Where two symbols cover the same day and agree (a ticker change the
+    vendor filed both ways), the symbol whose history ends later wins. Where
+    they disagree (the median gap between their closes is above
+    ``STITCH_AGREE``), the symbol whose history ends **earlier** keeps those
+    days: it was the security's own symbol then, and the later symbol's
+    closes on those days belong to whatever carried that symbol before.
+    Returns the joined table, the overlapping days dropped, and how many of
+    those were days of disagreement.
     """
-    ordered = [frame for _, frame in sorted(pieces, key=lambda p: p[0], reverse=True)]
-    joined = pl.concat(ordered).unique(
-        subset=["sid", "date", "source"], keep="first", maintain_order=True
+    ordered = [frame for _, frame in sorted(pieces, key=lambda p: p[0])]
+    joined = ordered[0]
+    dropped = conflict = 0
+    for later in ordered[1:]:
+        both = joined.select("date", "close").join(
+            later.select("date", pl.col("close").alias("close_later")), on="date"
+        )
+        gap = (
+            both.select((pl.col("close_later") / pl.col("close")).log().abs().median()).item()
+            if both.height
+            else 0.0
+        )
+        dropped += both.height
+        if gap is not None and gap > STITCH_AGREE:
+            conflict += both.height
+            first, second = joined, later  # the earlier-ending symbol keeps the days
+        else:
+            first, second = later, joined
+        joined = pl.concat([first, second]).unique(
+            subset=["sid", "date"], keep="first", maintain_order=True
+        )
+    return joined.sort("date"), dropped, conflict
+
+
+def events_on_kept_days(
+    acts: pl.DataFrame, own_prices: pl.DataFrame, joined: pl.DataFrame
+) -> pl.DataFrame:
+    """The events of one symbol that fall on a day whose close in the joined
+    history is that symbol's own, or on a day the symbol has no price row at
+    all and no other symbol supplied one."""
+    mine = own_prices.select("date", "close").join(
+        joined.select("date", pl.col("close").alias("kept")), on="date", how="left"
     )
-    return joined, sum(f.height for f in ordered) - joined.height
+    lost = mine.filter(pl.col("kept") != pl.col("close"))["date"]
+    foreign = joined.filter(~pl.col("date").is_in(own_prices["date"].implode()))["date"]
+    return acts.filter(
+        ~pl.col("ex_date").is_in(lost.implode()) & ~pl.col("ex_date").is_in(foreign.implode())
+    )
 
 
+# A derived delisting needs the master's end date this close after the last
+# traded day (the vendor's list runs on for weeks of unchanged quotes).
+DELISTING_WINDOW_DAYS = 45
 LAST_SCHEMA: dict[str, pl.DataType] = {
     "sid": pl.Int32(),
     "last_date": pl.Date(),
@@ -653,6 +748,9 @@ def raw_files(layout: Layout, symbol: str, index: RawIndex | None = None) -> lis
     if not fulls:
         raise FileNotFoundError(f"raw price file for {symbol} is missing")
     return [fulls[-1], *updates]
+
+
+Window = tuple[date, date] | None  # the days of a vendor file that are one security's
 
 
 def symbol_tables(
@@ -702,33 +800,63 @@ def compact(layout: Layout, *, batch: int = 250, full: bool = False) -> dict[str
     parsed again (``full=True`` parses everything).
     """
     log = SymbolLog(layout.tiingo)
+    curation = curated.Curation.load(layout.curated)
     security_path = layout.master / "security.parquet"
     security = pl.read_parquet(security_path) if security_path.exists() else None
+    ended: set[int] = (
+        set(security.filter(pl.col("delisted").is_not_null())["sid"].to_list())
+        if security is not None
+        else set()
+    )
     map_path = layout.master / "ticker_map.parquet"
-    current: dict[tuple[int, str], int] = {}
-    if map_path.exists():
+    current: dict[tuple[int, str], list[tuple[int, date, date]]] = {}
+    mapped = map_path.exists()
+    if mapped:
         usable = pl.read_parquet(map_path).filter(
             pl.col("status").is_in(["confirmed", "provisional"]) & ~pl.col("shadowed")
         )
-        current = {(cik_of(r["sid"]), r["symbol"]): r["sid"] for r in usable.iter_rows(named=True)}
-    symbols_of: dict[int, list[tuple[str, date]]] = {}
+        # Days of a symbol that the vendor files under its new holder belong
+        # to the security that held it then, another company's.
+        handed = usable.filter(pl.col("method") == "earlier_holder")["symbol"].to_list()
+        holder = {
+            r["symbol"]: cik_of(r["sid"])
+            for r in usable.iter_rows(named=True)
+            if r["symbol"] in handed and r["method"] != "earlier_holder"
+        }
+        for r in usable.iter_rows(named=True):
+            span = (r["sid"], r["vendor_start"] or date.min, r["vendor_end"] or date.max)
+            cik = holder[r["symbol"]] if r["method"] == "earlier_holder" else cik_of(r["sid"])
+            current.setdefault((cik, r["symbol"]), []).append(span)
+    symbols_of: dict[int, list[tuple[str, date, Window]]] = {}
     unlinked = 0
     records = log.ok()
     for record in records:
         # The id is looked up afresh: confirming a name can move a symbol to a
         # separate security (cancelled shares), and a rejected link drops out.
-        sid = current.get((cik_of(record["sid"]), record["symbol"])) if current else record["sid"]
-        if sid is None:
-            unlinked += 1
-            continue
+        # One vendor file can hold two securities of a company (old shares
+        # cancelled under a symbol the new shares kept): each gets its days.
         last_day = log.last_day(record["sid"], record["symbol"])
         assert last_day is not None
-        symbols_of.setdefault(sid, []).append((record["symbol"], last_day))
+        spans = current.get((cik_of(record["sid"]), record["symbol"]), [])
+        if not mapped:
+            spans = [(record["sid"], date.min, date.max)]
+        if not spans:
+            unlinked += 1
+        shared = len({sid for sid, _, _ in spans}) > 1
+        for sid, start, end in spans:
+            window: Window = (start, end) if shared else None
+            symbols_of.setdefault(sid, []).append(
+                (record["symbol"], min(last_day, end) if shared else last_day, window)
+            )
     index = raw_index(layout)
     wanted = {
         sid: [
-            path.name for symbol, _ in sorted(symbols) for path in raw_files(layout, symbol, index)
+            name
+            for symbol, _, window in sorted(symbols, key=lambda s: (s[0], s[1]))
+            for name in [path.name for path in raw_files(layout, symbol, index)]
+            + ([f"{symbol}:{window[0]}:{window[1]}"] if window else [])
         ]
+        + (["ended"] if sid in ended else [])
         for sid, symbols in symbols_of.items()
     }
 
@@ -739,7 +867,13 @@ def compact(layout: Layout, *, batch: int = 250, full: bool = False) -> dict[str
         assert isinstance(manifest, dict)
         if manifest.get("parser") == PARSER_VERSION:
             before = manifest.get("securities") or {}
-            carried = {sid for sid, names in wanted.items() if before.get(str(sid)) == names}
+            judged = manifest.get("curation") or {}
+            carried = {
+                sid
+                for sid, names in wanted.items()
+                if before.get(str(sid)) == names
+                and judged.get(str(sid), "") == curation.fingerprint(sid)
+            }
     keep = pl.Series("sid", sorted(carried), pl.Int32)
 
     version = f"v-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
@@ -749,15 +883,23 @@ def compact(layout: Layout, *, batch: int = 250, full: bool = False) -> dict[str
     actions: list[pl.DataFrame] = []
     quarantined: list[pl.DataFrame] = []
     lasts: list[pl.DataFrame] = []
-    overlap = rows_written = delistings = 0
+    notes: list[dict[str, Any]] = []
+    applied: dict[str, int] = dict.fromkeys(curated.COUNT_KEYS, 0)
+    overlap = conflict = rows_written = delistings = stale_tail = 0
     try:
         if carried and previous is not None:
-            actions.append(
-                pl.read_parquet(previous / "corporate_action.parquet").filter(
-                    pl.col("sid").is_in(keep.implode())
-                    & ~pl.col("source").str.starts_with("derived:")
-                )
+            # Exits are written afresh below for every security, carried or not.
+            kept_actions = pl.read_parquet(previous / "corporate_action.parquet").filter(
+                pl.col("sid").is_in(keep.implode()) & ~pl.col("kind").is_in(curated.TERMINAL_KINDS)
             )
+            actions.append(kept_actions)
+            old_notes = previous / "action_provenance.parquet"
+            if old_notes.exists():
+                notes += (
+                    pl.read_parquet(old_notes)
+                    .filter(pl.col("action_id").is_in(kept_actions["action_id"].implode()))
+                    .to_dicts()
+                )
             old_bad = pl.read_parquet(previous / "quarantine.parquet")
             if old_bad.width:
                 quarantined.append(old_bad.filter(pl.col("sid").is_in(keep.implode())))
@@ -771,24 +913,57 @@ def compact(layout: Layout, *, batch: int = 250, full: bool = False) -> dict[str
             frames = []
             for sid in todo[at : at + batch]:
                 pieces: list[tuple[date, pl.DataFrame]] = []
-                events: list[tuple[date, str, pl.DataFrame]] = []
-                for symbol, last_day in symbols_of[sid]:
+                events: list[tuple[date, str, pl.DataFrame, pl.DataFrame]] = []
+                for symbol, last_day, window in symbols_of[sid]:
                     prices, acts, bad = symbol_tables(layout, symbol, sid, index)
-                    pieces.append((last_day, prices))
-                    events.append((last_day, symbol, acts))
+                    if window is not None:
+                        prices = prices.filter(pl.col("date").is_between(*window))
+                        acts = acts.filter(pl.col("ex_date").is_between(*window))
+                    prices, acts, cut = curated.apply_symbol_rules(
+                        sid, symbol, prices, acts, curation
+                    )
+                    applied["rows_dropped_by_rule"] = applied.get("rows_dropped_by_rule", 0) + cut
+                    if prices.height:
+                        pieces.append((last_day, prices))
+                    events.append((last_day, symbol, acts, prices))
                     if bad.height:
                         quarantined.append(bad)
-                joined, dropped = stitch(pieces)
+                if not pieces:
+                    continue
+                joined, dropped, disagreed = stitch(pieces)
                 overlap += dropped
-                frames.append(joined)
-                # Two symbols of one security can both report an event: the
-                # symbol whose history ends later is believed, as for prices.
+                conflict += disagreed
+                # Where two symbols report one event the symbol whose history
+                # ends later is believed. Where their prices disagree, an event
+                # counts only on a day whose price row came from its own symbol.
                 events.sort(key=lambda e: (e[0], e[1]), reverse=True)
-                actions.append(
-                    pl.concat([e[2] for e in events]).unique(
-                        subset=["action_id"], keep="first", maintain_order=True
-                    )
+                kept = [
+                    events_on_kept_days(acts, own_prices, joined) if disagreed else acts
+                    for _, _, acts, own_prices in events
+                ]
+                own = pl.concat(kept).unique(
+                    subset=["action_id"], keep="first", maintain_order=True
                 )
+                done = curated.apply_security(sid, joined, own, curation)
+                for name, count in done.counts.items():
+                    applied[name] = applied.get(name, 0) + count
+                notes += done.provenance
+                kept_prices = done.prices
+                if sid in ended and kept_prices.height:
+                    # A security the master says has ended: rows after its last
+                    # day with volume are the vendor repeating the final close.
+                    # They are dropped, so the exit falls on the day after the
+                    # shares last traded. A row with volume is never dropped.
+                    traded = kept_prices.filter(pl.col("volume").fill_null(0) > 0)
+                    if traded.height:
+                        tail = pl.col("date") > traded["date"].max()
+                        stale_tail += kept_prices.filter(tail).height
+                        kept_prices = kept_prices.filter(~tail)
+                if kept_prices.height:
+                    frames.append(kept_prices)
+                actions.append(done.actions)
+            if not frames:
+                continue
             chunk = PRICE_DAILY.conform(pl.concat(frames))
             lasts.append(
                 chunk.group_by("sid")
@@ -829,11 +1004,26 @@ def compact(layout: Layout, *, batch: int = 250, full: bool = False) -> dict[str
             else CORPORATE_ACTION.empty()
         )
         last = pl.concat(lasts) if lasts else pl.DataFrame(schema=LAST_SCHEMA)
+        exits, exit_notes = curated.terminal_rows(curation, last)
+        notes += exit_notes
+        known_exit = {row["sid"] for row in exits}
+        if exits:
+            events_table = pl.concat(
+                [events_table, pl.DataFrame(exits, schema=CORPORATE_ACTION.schema())]
+            )
         if security is not None and last.height:
-            gone = last.join(
-                security.filter(pl.col("delisted").is_not_null()).select("sid", "delisted"),
-                on="sid",
-            ).filter((pl.col("delisted") - pl.col("last_date")).dt.total_days().abs() <= 10)
+            gone = (
+                last.join(
+                    security.filter(pl.col("delisted").is_not_null()).select("sid", "delisted"),
+                    on="sid",
+                )
+                .filter(
+                    (pl.col("delisted") - pl.col("last_date"))
+                    .dt.total_days()
+                    .is_between(-10, DELISTING_WINDOW_DAYS)
+                )
+                .filter(~pl.col("sid").is_in(sorted(known_exit)))
+            )
             rows = [
                 {
                     "action_id": tiingo.action_id(
@@ -863,11 +1053,18 @@ def compact(layout: Layout, *, batch: int = 250, full: bool = False) -> dict[str
         bad_rows = pl.concat(quarantined) if quarantined else pl.DataFrame()
         write_parquet(target / "quarantine.parquet", bad_rows)
         write_parquet(target / "last.parquet", last.sort("sid"))
+        provenance = curated.provenance_frame(notes).filter(
+            pl.col("action_id").is_in(events_table["action_id"].implode())
+        )
+        write_table(target / "action_provenance.parquet", ACTION_PROVENANCE, provenance)
         write_json(
             target / "manifest.json",
             {
                 "parser": PARSER_VERSION,
                 "securities": {str(sid): names for sid, names in sorted(wanted.items())},
+                "curation": {
+                    str(sid): mark for sid in sorted(wanted) if (mark := curation.fingerprint(sid))
+                },
             },
         )
     except BaseException:
@@ -888,11 +1085,16 @@ def compact(layout: Layout, *, batch: int = 250, full: bool = False) -> dict[str
         "securities_carried_over": len(carried),
         "symbols": len(records),
         "overlap_days_dropped": overlap,
+        "overlap_days_in_disagreement": conflict,
+        "exits_from_filings": len(exits),
+        "actions_with_provenance": provenance.height,
+        **applied,
         "actions": events_table.height,
         "suspect_distributions": events_table.filter(
             pl.col("source") == tiingo.SUSPECT_SOURCE
         ).height,
         "delistings_derived": delistings,
+        "stale_rows_dropped_at_the_end": stale_tail,
         "price_rows_quarantined": bad_rows.height,
         "fetched_symbols_no_longer_linked": unlinked,
     }
@@ -909,11 +1111,13 @@ def load_plan(layout: Layout, first_ciks: tuple[int, ...] = ()) -> list[Task]:
         .select("sid", "concept", "period_end", "value")
         .collect()
     )
+    exits = curated.Curation.load(layout.curated).entries["terminal"]
     return plan(
         pl.read_parquet(layout.master / "ticker_map.parquet"),
         pl.read_parquet(layout.master / "security.parquet", columns=["sid", "security_type"]),
         facts,
         first_ciks=first_ciks,
+        acquirers=tuple(sorted({int(e["other_sid"]) for e in exits if e.get("other_sid")})),
     )
 
 

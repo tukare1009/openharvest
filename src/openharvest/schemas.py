@@ -288,7 +288,14 @@ PRICE_DAILY = Table(
     (
         Column("sid", SID, "Security id.", min=0),
         Column("date", DATE, "Trading day."),
-        Column("source", STR, "Where the row came from."),
+        Column(
+            "source",
+            STR,
+            "Where the row came from. A source ending in `suspect_price` marks a close "
+            "the data layer could not stand behind (a print far from its neighbours "
+            "that no action explains): a reader must not form a return from it or "
+            "trade at it.",
+        ),
         Column("open", F64, "USD per share, unadjusted.", nullable=True, min=0, positive=True),
         Column("high", F64, "USD per share, unadjusted.", nullable=True, min=0, positive=True),
         Column("low", F64, "USD per share, unadjusted.", nullable=True, min=0, positive=True),
@@ -342,7 +349,17 @@ CORPORATE_ACTION = Table(
             min=0,
             positive=True,
         ),
-        Column("source", STR, "Where the row came from."),
+        Column(
+            "source",
+            STR,
+            "Where the row came from. A source ending in `suspect_distribution` marks "
+            "a cash amount that is not known to be an ordinary dividend and must not be "
+            "paid as one. Rows taken from filings name the form (`sec:8-K`); their "
+            "evidence is in `action_provenance`. A `split` row whose source ends in "
+            "`adjustment_factor` is the vendor's price-adjustment factor for a spin-off "
+            "or distribution in kind: applying it as a split carries a holder's value "
+            "through, but no share was issued and share counts are not restated for it.",
+        ),
     ),
     key=("action_id",),
     sort=("sid", "ex_date", "action_id"),
@@ -406,6 +423,112 @@ FUNDAMENTAL_PIT = Table(
             C("available") >= C("accepted").dt.convert_time_zone("America/New_York").dt.date(),
         ),
     ),
+)
+
+SHARE_FLAGS = ("accepted", "unit_corrected", "held", "rejected")
+SHARE_ROLES = ("economic", "no_economic_interest", "ads_ordinary")
+
+SHARE_COUNT = Table(
+    "share_count",
+    "Shares outstanding per security and share class, as filed, each with the "
+    "flag the plausibility rules gave it. The flag of an earlier row can be "
+    "settled by a later filing; `flag` is what was known when the row became "
+    "public and `final_flag` what it became on `final_from`, so a reader as of "
+    "any day gets the flag of that day. Company-level rows (`all`) and class "
+    "rows are both kept; which stands on a day is decided by the reader. Read "
+    "through `data.shares.counts_on`, `as_of` or `shares_outstanding`, never "
+    "row by row.",
+    (
+        Column("sid", SID, "Security the count belongs to, or is valued with.", min=0),
+        Column(
+            "class_id",
+            STR,
+            "Share class: `all` for a company-level count, `plain` for plain common "
+            "stock of an issuer with several classes, else the class label (`A`, `B`).",
+        ),
+        Column(
+            "listed",
+            BOOL,
+            "True when the class is this security. False for a class with no "
+            "security of its own, carried on the issuer's first listed security and "
+            "valued at its price, one for one.",
+        ),
+        Column(
+            "role",
+            STR,
+            "`economic` for shares with a claim on the company; "
+            "`no_economic_interest` for a class that carries votes only (left out "
+            "of company value); `ads_ordinary` for ordinary shares of a security "
+            "quoted as depositary shares (not a market value at the quoted price).",
+            allowed=SHARE_ROLES,
+        ),
+        Column("period_end", DATE, "Day the count describes."),
+        Column("accepted", UTC, "When the SEC accepted the filing."),
+        Column("accession", STR, "Filing the count came from."),
+        Column("available", DATE, "First trading day the count was public before the close."),
+        Column("value", F64, "Count as filed.", min=0, positive=True),
+        Column(
+            "shares",
+            F64,
+            "Count after any unit correction, on the share basis of `basis_date`.",
+            min=0,
+            positive=True,
+        ),
+        Column(
+            "basis_date",
+            DATE,
+            "Splits with an ex-date after this day are not in `shares`; a reader "
+            "restates for them.",
+        ),
+        Column("source", STR, "`companyfacts`, `fsds` or `cover`."),
+        Column("flag", STR, "Decision when the row became public.", allowed=SHARE_FLAGS),
+        Column(
+            "factor",
+            F64,
+            "`shares` over `value`, for a unit correction.",
+            nullable=True,
+            min=0,
+            positive=True,
+        ),
+        Column(
+            "final_flag",
+            STR,
+            "Decision after a later filing settled the row; null if none has.",
+            nullable=True,
+            allowed=SHARE_FLAGS,
+        ),
+        Column("final_from", DATE, "First day `final_flag` applies.", nullable=True),
+        Column("reason", STR, "The rule that decided `flag`."),
+    ),
+    key=("sid", "class_id", "available", "accepted", "accession"),
+    rules=(
+        Rule("a count is not public before its period ends", C("available") > C("period_end")),
+        Rule("basis_date is not after available", C("basis_date") <= C("available")),
+        Rule(
+            "final_flag and final_from are set together",
+            C("final_flag").is_null() == C("final_from").is_null(),
+        ),
+        Rule("a row is not settled before it is public", C("final_from") >= C("available")),
+        Rule(
+            "a unit correction, and only one, has a factor",
+            (C("flag") == "unit_corrected") == C("factor").is_not_null(),
+        ),
+    ),
+)
+
+ACTION_PROVENANCE = Table(
+    "action_provenance",
+    "Evidence for corporate-action rows that do not come from the price vendor, "
+    "and for vendor rows a filing was used to resolve.",
+    (
+        Column("action_id", I64, "Id of the `corporate_action` row.", min=0),
+        Column("form", STR, "Form type of the filing relied on, e.g. 8-K.", nullable=True),
+        Column("accession", STR, "Accession number of that filing.", nullable=True),
+        Column("url", STR, "Where the evidence can be read.", nullable=True),
+        Column("note", STR, "What the evidence says, in a sentence."),
+        Column("verified", BOOL, "False while the row is still to verify against the filing."),
+    ),
+    key=("action_id",),
 )
 
 INDEX_MEMBERSHIP = Table(
@@ -765,6 +888,8 @@ TABLES: tuple[Table, ...] = (
     PRICE_DAILY,
     CORPORATE_ACTION,
     FUNDAMENTAL_PIT,
+    SHARE_COUNT,
+    ACTION_PROVENANCE,
     INDEX_MEMBERSHIP,
     EXPOSURE,
     FACTOR_RETURN,

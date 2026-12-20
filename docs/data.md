@@ -356,8 +356,326 @@ Known issues in the price data:
   row with the other security and a basis split, or a confirmed special
   dividend) or the security-day excluded and counted. The corporate-action
   table has no spin-off rows yet.
-- **Delisting cash is the last close,** not the deal price or the recovery.
+- **Delisting cash is the last close** only where no filing was read (14
+  names, see the follow-up below); the others carry the deal terms.
 - SVB's over-the-counter history has 316 missing trading days.
+
+### Follow-up, 2026-12-20: share counts, exits and decisions from filings
+
+Three later streams found defects in the first build, and an independent
+review of the fixes found more (share counts rescaled to a wrong first
+count, classes counted twice, exits on the wrong day, one wrong acquirer).
+Each is fixed at the source by a stated rule; `python -m
+openharvest.data.report` counts every rule by year and prints the
+invariants a consumer relies on, and the figures below are from the store
+on 2026-12-20 (483 priced securities; they move as the backfill continues).
+
+**Share counts per security** (`data/shares.py`, table `share_count`).
+`fundamental_pit` carries one company-level count on the issuer's first
+security. The new table has one series per security and share class, from
+three sources: the class-of-stock facts in the SEC's quarterly Financial
+Statement Data Sets (balance-sheet counts), the undimensioned balance-sheet
+count of an issuer that reports one figure, and, for large issuers that
+still had no count, the cover page of each 10-K and 10-Q (`R1.htm`, one
+small request per filing, cached). The company-facts archive drops every
+dimensioned fact, which is why Brown-Forman, HEICO, Moog, Alphabet's class
+C and others had nothing.
+
+- A class goes to a security by label (the letter in the class member
+  against the security's share class, listing name or ticker suffix), then
+  by elimination when one class and one security are left. Nothing else is
+  guessed. A class with no security is carried on the issuer's first listed
+  security with `listed = false`: it counts toward the company's value at
+  that security's price, one for one, which is an assumption (unlisted
+  super-voting shares usually convert one for one; it is flagged so a
+  reader can leave it out).
+- An issuer with one security and several classes none of which carries its
+  label (Class A and Class B, ticker with no suffix: Nike, UPS, Mastercard)
+  gets the company total and no own-class count. `counts_on` says which
+  basis each security has (`class` or `company`).
+- A security's market value is its own class count times its own price
+  (`value_shares`). A company's value is the sum over its securities of
+  price times `company_shares` (the security's class plus the classes it
+  carries that have no security of their own, without the classes that
+  carry no economic interest).
+- Plausibility, decided in filing order with nothing filed later
+  (`shares.judge`). Within 1.5x of the count in force: accepted. A step
+  that the filing itself states twice (cover page and balance sheet, two
+  different figures) or that the public float over the price supports:
+  accepted on the day. Any other step is held, and the next filing either
+  confirms it (accepted from that day) or not (rejected from that day), so
+  a real step nothing else supports is one filing late. A first count
+  stands until the second filing; if that disagrees before anything
+  confirmed the first, the second replaces it.
+- Wrong units. The first build corrected a count that was 1,000 or
+  1,000,000 times the count in force, which let a wrong first count rescale
+  every right one after it (EOG, Crown Castle, Sanmina and others). Now a
+  count is unit-corrected only when the count in force has been confirmed,
+  four of the last six filings were on its scale as filed, and the filing's
+  other statement shows the corrected figure. Against such a series a unit
+  step with no price behind it is never taken, however often it is
+  repeated, until the series as filed has moved (three filings): a filing
+  in the wrong unit is wrong on every page. A count that at the day's close
+  would be worth more than $10 trillion is rejected on the day; this is the
+  one check a first count can fail, it needs a price, and it is what stops
+  the first XBRL filings of Canadian National, Truist, EOG, Viacom, Sempra,
+  Exelon, Chubb, American Electric Power and Oracle, which state the count
+  a thousand or a million times too large on every page (traced: the
+  figure is in the filing, not made by the parser). A count under 10,000
+  shares that the filing does not repeat is rejected.
+- The cover page states its unit in its heading ("shares in Millions").
+  The first reader ignored it, so Alphabet's, Moody's, Prudential's and
+  MSCI's cover counts were a million times too small; the reader now
+  multiplies it out, and the small figures already stored were read again.
+- Company count or class counts is decided again on every day from what
+  was public that day (`shares.as_of`), and the company rows are always
+  kept. The class counts stand when every class the issuer reported in the
+  last three years has a count in force, they are not more than 200 days
+  older than the company count, and their sum is within 1.25x of the
+  company count or one class is within 1.1x of it; otherwise the company
+  count stands. A class label that first appears in a later filing changes
+  nothing before that filing.
+- Nothing is counted twice. A class equal to another is left out; so is a
+  class within 0.5% of the sum of the others; so is an unlettered "common
+  stock" class within 20% of two or more lettered ones (the annual report
+  tags the total, the quarterlies the classes, a quarter apart); so is a
+  class that restates the rest when the company count says so. A lettered
+  class with its own security is never treated as a total (Alphabet's class
+  C was issued one for one and equals A plus B).
+- Classes with votes and no economic interest (the Up-C classes of UWM,
+  Symbotic and Rocket, Accenture's class X) are recorded with the sentence
+  of the 10-K in `data/curated/classes.json`, kept in the table with
+  `role = no_economic_interest` and left out of `company_shares`. Other
+  Up-C issuers are not recorded yet and are counted in full: to verify one
+  by one (the report lists issuers whose classes exceed the company count).
+- A depositary share's count is in ordinary shares (`role = ads_ordinary`),
+  and the ratio to the quoted share is not in any source used here, so
+  `counts_on` gives `basis = ads` and no `value_shares`: count times price
+  is not a market value for an ADR, and a consumer must not form one.
+- Only real splits restate a count. The vendor's "split factor" also
+  carries spin-off and merger adjustments (GE 1.281 in 2023, Exelon 1.402
+  in 2022, DuPont 1.282 in 2017). A factor is a split when it is a whole
+  number or its inverse, a ratio of whole numbers up to 12, or a stock
+  dividend of 2, 3, 4, 5, 10, 15, 20, 25 or 50%; the other 43 rows keep
+  `kind = split` (prices need them: the close moved by that factor) under
+  the source `tiingo:adjustment_factor` and restate no share count. D.R.
+  Horton's 11% stock dividend of 2001 and UGI's three for two of 2003
+  (stored as 1.4925) fall on the wrong side: to verify, both before the
+  first share count. Downstream: price adjustment and the backtester's
+  position scaling use every `split` row, which is right (the holder's
+  position is rescaled by the vendor's factor, an approximation for a
+  spin-off: value that left as shares of another company is treated as
+  more shares of this one); anything that restates shares outstanding must
+  use `shares.split_rows`.
+- A split between a count's period end and its filing may or may not be in
+  the count; the reading closer to the count in force is taken and stored
+  as `basis_date`. Readers restate for later splits.
+- A count describing a day more than 550 days back is not in force.
+- `flag` is the decision when the row became public, `final_flag` and
+  `final_from` what a later filing made of it. `as_of(table, day)` reads
+  the flag of that day.
+- Look-ahead is checked two ways. A property test builds invented filings,
+  appends later ones and checks that no earlier read changes; it covers
+  `judge` and `as_of` on company-level series only. The build then cuts the
+  real inputs at six dates (2011 to 2024), rebuilds, and counts securities
+  whose count on that date differs from the full build: class mapping,
+  roles and readers included. The quality report prints the six numbers;
+  they are zero.
+
+Coverage on 30 June of each year, common securities of the largest
+issuers by public float, a count in force (own class or company total)
+against the old reading (a company count no older than 550 days on the
+issuer's first security): top 500, 502 of 508 against 472 in 2014, 507 of
+512 against 465 in 2020, 505 of 509 against 450 in 2026; top 1,500, 1,497
+of 1,516 against 1,395, 1,508 of 1,553 against 1,389, 1,505 of 1,553
+against 1,343. The cover pages (10,610 filings of 232 issuers, 1,095 of
+them read a second time for their unit) give 6,411 rows.
+
+Having a count is not the same as having the right one, so the report also
+checks size: for every priced issuer among the 1,500 largest of each year,
+close times `company_shares` against the public float it reported. Over
+5,277 issuer-years the median ratio is 1.01 to 1.03 in every year from
+2010 and 40 fall outside (0.5, 25); those are listed in the report, and
+most are floats filed in thousands (ratio 0.001). The band is wide because
+a float leaves out insiders' shares; it catches a wrong unit, not a count
+that is 20% off. A hand check of 39 large companies at three dates (111
+values against market values remembered from public sources, so
+approximate) has 104 within 3%. The misses that are the store's:
+Accenture (1.04 to 1.24) and Schwab in 2025 (1.17), where the class count
+on the balance sheet is shares issued, treasury shares included, and the
+cover count is the right one; Comcast in 2014 lacks its second listed
+class, which has no prices yet. **Known wrong, to fix:** when an issuer
+has one class count and a company count that differ by 5 to 25%, the class
+count stands and may include treasury shares.
+
+What is still wrong at the start of a series and cannot be told on the
+day: 396 series have an accepted count 300 times or more from the series
+median, nearly all a first XBRL filing in the wrong unit for a security
+with no price in the store (11 series belong to priced securities: Crown
+Castle and Sanmina's first filings, Suburban Propane, small unlisted
+classes). The next filing replaces each. As prices arrive the $10 trillion
+ceiling removes the large ones; a consumer should also skip a count whose
+`reason` is `first count` when the security has no price that day.
+
+Counts held and then accepted: 8,184, usable a median of 90 days after
+they were filed (nine in ten within 147). Until then `counts_on` returns
+the count in force before the step, with its own `period_end` and
+`available`, so a consumer can see its age. Before this rule set the same
+steps were taken at once when they were unit multiples and held otherwise.
+
+The risk stream's list of 71 counts it did not accept agrees with these
+flags row for row except five: two belong to Frontier's cancelled shares
+(now their own security), two to Alphabet (superseded by class counts) and
+one unit error where the balance sheet of the same filing has the right
+figure.
+
+Still without a count among the 1,500 largest: issuers that tag neither
+share concept and state no count per class on the cover in a form the
+reader parses (Berkshire Hathaway reports equivalent class A shares in the
+text), and preferred or debt lines the master types as common (Enbridge's
+preferred series). To verify one by one.
+
+**Exits.** A security whose prices stop got a `delisting` row at the last
+close. For each one the completion 8-K (item 2.01) was read and the terms
+recorded in `data/curated/terminal.json` with the accession number and the
+sentence relied on: 17 cash mergers with the price, 25 stock or mixed
+mergers with the ratio, cash part and the acquirer's id, 1 cancelled in
+bankruptcy, 2 cancelled old share lines (45 entries; 44 have prices). The exit row carries the terms
+under the source `sec:8-K`; the evidence is in the table
+`action_provenance`.
+
+- The exit takes effect on the trading day after the last day the shares
+  traded, which is the completion date in the 8-K or the day before it,
+  never the last day the vendor quoted. Of the 42 first recorded, 19 moved
+  (Marathon Oil to 2024-11-22, Pioneer to 2024-05-03, Celgene to
+  2019-11-21). Rows after the exit with no volume are the vendor repeating
+  a close and are dropped (43 rows); a row with volume is never dropped: it
+  is kept and flagged `suspect_price` (5 rows). The same holds for an ended
+  security with no filing read: its repeated closes are dropped and the
+  `delisting` row falls on the day after the last traded day.
+- `verified: true` means the date, the terms and the counterparty were
+  each read in the filing; 38 of 45 are. Not verified: Broadcom 2016,
+  Kraft 2015, Mylan, Alexion, Diamond Offshore, Keenova (terms taken from
+  the deal's public description, not the filing's sentence) and
+  Knight-Swift.
+- The acquirer is checked: `other_sid` must be a security of the company
+  the filing names, listed on the exit day. Viacom's 2019 exit pointed at
+  the wrong security; it now pays 0.59625 of a CBS share (the security
+  that became Paramount Global, which the master ended in 2019 and now
+  carries to 2025-08-06 under VIAC and PARA). The check reads zero.
+- A stock merger must pay about what the target last traded at: ratio
+  times the acquirer's close plus cash, within (0.95, 1.05) of the
+  target's last close. 17 of the 24 built can be valued and all are inside
+  (0.983 to 1.034). Kraft's holders get $16.50 a share on the exit row and
+  the same amount no longer appears as a first-day dividend of Kraft
+  Heinz; Kraft itself cannot be valued this way because Kraft Heinz first
+  traded after Kraft's last day (against its first close the
+  terms pay 1.014 times Kraft's last close). Seven name an acquirer with no prices yet, so the
+  holder's proceeds cannot be valued until it is fetched: Baker Hughes
+  Co, AstraZeneca, Noble, AT&T, Renasant, Viatris, and Knight into Swift.
+  These are at the head of the fetch queue.
+- Broadcom 2016: half the holders' consideration was cash and half shares
+  by election with proration; the row pays every holder the blended terms.
+  For tax that understates the gain recognised by a holder who took cash
+  and overstates it for one who took shares. The row is marked to verify.
+  The 2018 redomiciliation link rests on an 8-K12B: to verify.
+- 13 ended names keep the last-close row (over-the-counter shares of
+  bankrupt companies, Reynolds American). By last value 81% of ended
+  history is settled from a filing, 9% from a filing but to verify, 10% is
+  the last close.
+
+**Wrong joins.** Where two symbols of one security both have a close on a
+day and disagree (median gap above 2%), the earlier-ending symbol now keeps
+those days: the later symbol's closes belong to whatever carried it before
+(HRG Group and Spectrum Brands, 2,231 days). Decisions read against filings
+are price rules in `data/curated/price_rules.json`: rows of another issuer
+dropped (the earlier Williams Partners under WPZ, Edgewell under ENR before
+the 2015 spin-off, stray CHK rows after the old shares were cancelled, a
+preferred typed as common), and closes that cannot be stood behind kept
+under the source `tiingo:suspect_price`. A close with no volume that jumps
+outside (0.6, 1.7) and is back within three rows is flagged by rule. HRG's
+2018 reverse split (0.16125, from the 8-K) is the one action added.
+
+Shares cancelled in a reorganisation are their own security. Chesapeake's
+old shares (last day 2021-02-09) and Mallinckrodt's (2022-06-16) each have
+an id appended to the registry (`share_class = "old"`) with their prices
+and a `worthless` exit the next day, read from the plan (old holders
+received nothing; Chesapeake's received warrants for a sliver, not
+modelled: to verify). The new shares start as a new listing on the
+company's first id. A vendor file that holds two securities is cut by date
+(`master/cancelled_shares.json`). Knight-Swift, by owner decision: no
+company link. Swift's id continues (its 2017-09-11 reverse split of 0.72
+is a curated action); the symbol KNX belonged to Knight before that day,
+so those days go back to Knight's own security, which exits one for one
+into Swift's. Neither has prices yet.
+
+**Flagged distributions.** 72 cash amounts above 10% of the price were
+flagged. Thirteen are special cash dividends (Microsoft 2004, TransDigm
+2009, 2013 and 2014, Dr Pepper 2018 and eight more): curated as
+`cash_dividend` under the source `tiingo:confirmed_special`, taxable as a
+dividend. Only Dr Pepper's is read from a filing sentence; the other
+twelve are older than the 8-Ks in the filings index and are marked to
+verify. For the rest the rule is: if the close fell on the ex-date by 0.5
+to 1.5 times the amount (after that day's split), value left the share,
+and the row becomes a `return_of_capital` under
+`tiingo:distribution_confirmed` (46 rows). **These 46 are spin-offs the
+vendor wrote as cash.** The holder is paid the amount and basis falls by
+it, which gets the wealth right and the tax wrong: a spin-off is not cash,
+the new shares take part of the basis, and nothing is recognised. Turning
+them into `spin_off` rows needs the spun company's id and the basis
+split, which no source here gives; not done. If the amount is at least
+the whole price and the price did not move, the row is removed (5). Seven
+stay flagged (Canadian Pacific 2005, Ford 2000, Kansas City Southern 2000,
+IDT 2013, Moody's 2000, TE Connectivity 2014, LyondellBasell 2019).
+
+**Same-day split and cash.** Twelve pairs. In seven the two readings give
+the same close within 1% (small stock dividends). In five they differ: the
+vendor's amount fits the close as per share **after** the split for Tyco
+2007, Motorola 2011, MetroPCS 2013 and DowDuPont 2019, and as per share
+before the split for Windstream 2015 (restated by a curated entry, read
+from prices, to verify). The backtester's default (`post_split`) is right.
+
+**Company-id links.** Six links verified against the successor filing and
+applied (Apache to APA, Avago to Broadcom Limited to Broadcom Inc., Texas
+Pacific Land Trust, Sinclair, FMC Technologies to TechnipFMC); evidence in
+`data/curated/company_links_evidence.json`. No security row, ticker
+interval or registry entry changed; five never-listed rows of the old
+filers went away. Not applied: Knight-Swift (handled as an exit, above), Ferroglobe and
+ANGI (terms not found in the filings indexed: to verify). Antero Midstream
+is a merger with an election (verified, recorded as an exit for when the
+units are priced); Paramount Gold and Avidity are spin-offs, not links;
+PDLB, Gyrodyne, ProCap and Supernus are unresolved. Five sampled ticker
+reuse refusals are different companies by name and dates (not read from
+filings).
+
+**Security types.** The typing rule was one-directional (it only ever
+made things common). It now reads the listing name both ways and shows
+what it saw; 354 securities changed (284 common to other, 62 other to
+common, 8 to preferred), 82 of them among issuers ever in a top 1,500
+(44 common to other, 31 other to common, 7 to preferred), and no id
+changed. Among those issuers: 3,246 common, 9 depositary, 310 preferred,
+143 other, 33 units, 27 funds, 21 warrants.
+
+**Unexplained moves.** Daily moves outside (0.6, 1.7) that no action
+explains, by rule (`data/moves.py`), 270 in all: 17 are flagged closes, 1
+a flagged distribution, 160 are quotes under a dollar where a cent is
+several percent, 7 are last prints before an exit, 1 follows a gap. The
+other 84 traded on volume. None is "taken as real" any more: 27 have an
+8-K of the issuer within a day before to four days after (named in the
+report), and 57 have no event found. Most of those 57 are before 2015,
+where the filings index holds few 8-Ks, so "no event found" there means
+not looked up, not unexplained (AIG in September 2008 is one). A close
+with thin volume (2% of the 20-day median or less) that jumps and comes
+back within three rows is now flagged like one with no volume; a traded
+reversal on normal volume is never flagged. Three closes are flagged by
+hand, to verify (IDT 2001-05-31, Canadian Pacific 2001-10-02, Liberty
+Global class B 2024-11-13). A same-day split and cash amount is read as
+cash per share after the split.
+
+**Quotes under a dollar.** 160 of the 270 moves are there. Recommendation
+to consumers: do not open a position in a security whose last close is
+under $1, and form no return from a close under $0.10; count what that
+leaves out. The store does not drop these rows.
 
 ### Second price source and reconciliation
 
@@ -474,13 +792,43 @@ Free data handles the two halves of this differently:
 - **Their prices** are the hard part. Free sources often drop a ticker when it
   delists.
 
+Where the store stands, 2026-12-20 (generated by the quality report). Of
+the 500 largest issuers by public float on 30 June of the year:
+
+| Year | Listed that day | With prices | Ended since | Ended, with prices |
+|---|---|---|---|---|
+| 2010 | 444 | 227 | 93 | 24 |
+| 2015 | 479 | 265 | 76 | 32 |
+| 2020 | 491 | 265 | 35 | 11 |
+
+(The rest of each 500 are floats of filers with no security listed that
+day: subsidiaries, earlier filers of a renamed company, misreported
+floats.) **A backtest run on the store today is survivor-biased:** it
+holds about a quarter to two fifths of the companies that later ended and
+about half of all of them, and the missing ones are not a random half. It
+stays so until "ended, with prices" is close to "ended since". Results
+from before then are for testing the machinery, not for reporting.
+
+The price vendor's free tier serves 500 distinct symbols a month, which
+was reached on 2026-12-20 at 483 securities. Owner decision: no paid plan.
+The backfill asks for nothing more until the first of the month (it
+records the refusal, reports the resume date, and takes no cool-off for
+it), then fetches in this order: acquirers named by a stock merger and
+not priced, ended companies among the top 500 of any year, the rest of
+the top 500 (each by the number of years it was there), then the top
+1,000, then everything else. About 740 top-500 symbols remain: two
+months. Until then updates of the 480 symbols held compete with new ones
+for the same 500, so in a month the job spends on new symbols first and
+refreshes only symbols it has already been served that month. Whether the
+vendor counts by calendar month is to verify on 2027-01-01.
+
 The plan, in order of preference:
 
 1. Take delisted price history from whichever source has it, reconciled across
    sources where more than one does.
 2. Where the price history ends early but the exit is known (a Form 25, a
-   merger filing), book the exit at the last price for mergers and at a stated
-   haircut for failures, and flag the stock.
+   merger filing), book the exit at the deal terms read from the filing,
+   and at the last close where nothing was read, and flag the stock.
 3. Where nothing exists, leave the stock out and **count it**: the share of
    index weight and of stock-months missing, by year. Results are reported with
    and without the affected periods.
