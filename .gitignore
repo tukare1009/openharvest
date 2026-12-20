@@ -17,3 +17,13 @@ benchmarks/baseline.json
 .coverage
 htmlcov/
 .claude/worktrees/
+
+# The web project: installed packages, build output, generated fixtures, screenshots.
+web/node_modules/
+web/dist/
+web/.astro/
+web/.fixtures/
+web/.screenshots/
+web/test-results/
+web/playwright-report/
+web/.fixtures-e2e/

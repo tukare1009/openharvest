@@ -149,3 +149,38 @@ payloads, fonts subset and preloaded, no layout that depends on script.
 6. **Checks in CI:** type check, unit tests for formatting functions,
    end-to-end tests of the main flows, accessibility scan, bundle-size limits,
    visual regression on the reference page.
+
+## Running the workbench
+
+It is a local application: nothing leaves the machine and it works offline.
+It needs the Python environment with the API extra (`uv sync --extra api`)
+and Node 20 or later.
+
+```
+cd web
+npm ci
+npm run build              # the static app into web/dist
+npm run fixtures:review    # real engine runs on the synthetic market, about a minute
+cd ..
+uv run python -m openharvest.api --runs web/.fixtures --web web/dist
+```
+
+Then open http://127.0.0.1:8321. Press `?` on any screen for the keyboard
+shortcuts; `/reference/` shows every primitive in every state. To look at
+other runs, point `--runs` at any folder of backtest runs. The synthetic
+market shows the mechanics only and is not tax advice. Commands for tests,
+screenshots and measurements, and the measured budgets, are in
+[agent/app.md](agent/app.md).
+
+Process notes for the workbench (the rules above stand; these say how it
+meets three of them):
+
+- "Every figure states its source run" is met once a screen, not once a
+  figure: the run and the day are in the top bar of every screen, and the
+  first figure of a screen carries the full source line. The same line under
+  each of four charts read as machine-made.
+- The workbench is a desktop tool. Below 1024 px it shows one line saying
+  so and the account's summary, read-only; that state is what the review at
+  phone width looks at.
+- Review screenshots come from `npm run screens`: every screen and hard case
+  at 1280, 1440 and 1920, the narrow state at 900 and 390, both themes.

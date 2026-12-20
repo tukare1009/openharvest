@@ -1,0 +1,61 @@
+---
+import "../styles/app.css";
+
+interface Props {
+  title: string;
+  current: string;
+}
+const { title, current } = Astro.props;
+const nav = [
+  ["account", "Account", "1"],
+  ["lots", "Lots", "2"],
+  ["harvest", "Harvest", "3"],
+  ["rebalance", "Rebalance", "4"],
+  ["risk", "Risk", "5"],
+  ["runs", "Runs", "6"],
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={`openharvest workbench: ${title.toLowerCase()}.`} />
+    <title>{title} · openharvest</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <script is:inline>
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem("theme"); } catch (e) {}
+        if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.className = "theme-" + t;
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="wb">
+      <nav class="wb-side" aria-label="Workbench">
+        <b>openharvest</b>
+        {nav.map(([slug, label, key]) => (
+          <a href={`/${slug}/`} data-nav aria-current={slug === current ? "page" : undefined}>
+            {label} <kbd>{key}</kbd>
+          </a>
+        ))}
+        <div class="foot">
+          <a href="/reference/" data-nav aria-current={current === "reference" ? "page" : undefined}>Reference</a>
+          <button class="quiet" type="button" data-theme-toggle aria-label="Switch between light and dark theme">Theme</button>
+          <button class="btn" type="button" data-help>Shortcuts <kbd>?</kbd></button>
+          <p class="note">Synthetic market. Shows the mechanics only. Not tax advice.</p>
+        </div>
+      </nav>
+      <main class="wb-main" id="main">
+        <slot />
+      </main>
+    </div>
+  </body>
+</html>

@@ -15,7 +15,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - run: uv sync --locked
+      - run: uv sync --locked --extra api
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
@@ -27,3 +27,44 @@ jobs:
         run: uv run python -m openharvest.smoke
       - name: Benchmarks run
         run: uv run python -m benchmarks.run --smoke
+  # The workbench: types against the API schema, unit tests, build, size
+  # limits, then the built app driven in a browser over real engine output
+  # (behaviour, keyboard, and a WCAG A/AA scan of every screen in both themes).
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: uv sync --locked --extra api
+        working-directory: .
+      - run: npm ci
+      # tests/test_api_contract.py (the test job) keeps web/openapi.json current with the API.
+      - name: Generated types match the API schema
+        run: npm run types:check
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - name: Bundle size limits
+        run: npm run size
+      - name: Fixtures from the real engine on the synthetic market
+        run: npm run fixtures
+      - run: npx playwright install --with-deps chromium
+      - name: End to end, keyboard and accessibility
+        run: npm run e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web/playwright-report
+          retention-days: 7

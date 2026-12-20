@@ -6,6 +6,7 @@
     uv run python -m benchmarks.run --smoke    # tiny sizes: only proves they run
     uv run python -m benchmarks.run --optimizer  # solve-time distribution by size
     uv run python -m benchmarks.run --backtest   # whole backtests and a study (minutes)
+    uv run python -m benchmarks.run --api        # API response times against their budget
 
 Time is the best of several repeats, which is the least noisy figure for a
 single-threaded job. Peak memory is measured in a separate pass with
@@ -728,6 +729,182 @@ def backtests(only: list[str] | None, small: bool) -> int:
     return 1 if failed else 0
 
 
+# What the API must answer in, in milliseconds at the 95th percentile, on the
+# review fixture set (a 42,000-lot account among it). The front end's budget
+# for any interaction is 100 ms end to end; these leave the rest for parsing
+# and drawing. Three actions are compute, not interaction, and are named as
+# exceptions with their own limits: the interface shows progress for each.
+#   - a rebalance on the 42,000-lot account (the solve itself is the time);
+#   - the first account of a run after a start (the run is replayed once);
+#   - another day of a run (replayed from the nearest state kept).
+API_BUDGET_MS = {
+    "not modified (304)": 5.0,
+    "read, from memory": 20.0,
+    "read, from memory, the 6 MB lots payload": 30.0,
+    "read, first build": 60.0,
+    "harvest and drift, first build": 60.0,
+    "rebalance, 100 names": 100.0,
+    "exception: rebalance, 42,000 lots": 500.0,
+    "exception: another day, 100 names": 1000.0,
+    "exception: another day, 42,000 lots": 3000.0,
+}
+
+
+def api_profile(small: bool) -> int:
+    """Time the API over loopback HTTP on fixture runs; fail if a budget is missed.
+
+    The server is the real one (uvicorn on 127.0.0.1) in a thread of this
+    process, and the client keeps its connection open as a browser does.
+    """
+    import shutil
+    import socket
+    import threading
+
+    import httpx
+    import uvicorn
+
+    from openharvest.api import create_app
+    from openharvest.api import fixtures as api_fixtures
+
+    work = Path(tempfile.mkdtemp(prefix="openharvest-api-bench-"))
+    try:
+        started = time.perf_counter()
+        made = api_fixtures.build(work / "runs", "small" if small else "review", lambda _: None)
+        print(f"fixture runs built in {time.perf_counter() - started:.1f} s")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        app = create_app(work / "runs", cache=work / "cache")
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        while not server.started:
+            time.sleep(0.01)
+        runs = made["runs"]
+        store = app.state.store
+        print("account rebuilt for the compute endpoints (once per run and day):")
+        results: dict[str, list[float]] = {k: [] for k in API_BUDGET_MS}
+        for name, label in (("main", "100 names"), ("many_lots", "42,000 lots")):
+            first = store.account(runs[name])
+            store._accounts.clear()
+            again = store.account(runs[name])
+            print(
+                f"  {name:<10}{first.book.n_lots:>7,} lots   replay {first.seconds:6.2f} s   "
+                f"from the cache file {again.seconds:6.2f} s"
+            )
+            # Another day of the run: from the states the replay kept, with
+            # no cache file to help (each day is asked for once).
+            days = store.tables(runs[name])["daily"]["date"]
+            n = len(days)
+            picks = {
+                "first": 0,
+                "middle": n // 2,
+                "three quarters": 3 * n // 4,
+                "last but one": n - 2,
+            }
+            spent = {}
+            for where, i in picks.items():
+                clock = time.perf_counter()
+                store.account(runs[name], days[i])
+                spent[where] = (time.perf_counter() - clock) * 1000.0
+                clock = time.perf_counter()
+                store.account(runs[name], days[i])
+                spent[where + ", again"] = (time.perf_counter() - clock) * 1000.0
+            results[f"exception: another day, {label}"] = [
+                v for k, v in spent.items() if "again" not in k
+            ]
+            print("    another day, ms: " + ", ".join(f"{k} {v:.1f}" for k, v in spent.items()))
+
+        rows: list[str] = []
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=120.0) as client:
+
+            def timed(
+                path: str, headers: dict[str, str] | None = None
+            ) -> tuple[float, httpx.Response]:
+                clock = time.perf_counter()
+                response = client.get(path, headers=headers)
+                took = (time.perf_counter() - clock) * 1000.0
+                if response.status_code not in (200, 304):
+                    raise RuntimeError(f"{path}: {response.status_code} {response.text[:200]}")
+                return took, response
+
+            def read(label: str, path: str, kind: str) -> None:
+                cold, response = timed(path)
+                tag = response.headers["etag"]
+                warm = sorted(timed(path)[0] for _ in range(40))
+                same = sorted(timed(path, {"If-None-Match": tag})[0] for _ in range(40))
+                results[kind].append(cold)
+                heavy = len(response.content) > 4_000_000
+                results["read, from memory" + (", the 6 MB lots payload" if heavy else "")].append(
+                    warm[37]
+                )
+                results["not modified (304)"].append(same[37])
+                rows.append(
+                    f"  {label:<34}{len(response.content) / 1024:>9,.0f} KB{cold:>9.1f}"
+                    f"{warm[19]:>8.1f}{warm[37]:>8.1f}{same[37]:>8.1f}"
+                )
+
+            timed("/api/health")  # the first request of a process pays for its start-up
+            for name in ("main", "many_lots"):
+                run = runs[name]
+                build = "read, first build"
+                read(f"{name}: runs list", "/api/runs", build)
+                read(f"{name}: summary", f"/api/runs/{run}/summary", build)
+                read(
+                    f"{name}: series 1200 px",
+                    f"/api/runs/{run}/series?columns=relative,value&px=1200",
+                    build,
+                )
+                read(f"{name}: lots", f"/api/runs/{run}/lots", build)
+                read(f"{name}: realizations", f"/api/runs/{run}/realizations", build)
+                read(f"{name}: trades", f"/api/runs/{run}/trades", build)
+                read(f"{name}: tax years", f"/api/runs/{run}/tax-years", build)
+                compute = "harvest and drift, first build"
+                read(f"{name}: harvest", f"/api/runs/{run}/harvest", compute)
+                read(f"{name}: drift", f"/api/runs/{run}/drift", compute)
+            if "long" in runs:
+                read(
+                    "long: series 4,000 days, 1200 px",
+                    f"/api/runs/{runs['long']}/series?columns=relative&px=1200",
+                    "read, first build",
+                )
+            solves = []
+            for k in range(6 if small else 20):
+                took, _ = timed(f"/api/runs/{runs['main']}/rebalance?risk_aversion={50 + 25 * k}")
+                solves.append(took)
+            results["rebalance, 100 names"] = solves
+            big = [
+                timed(f"/api/runs/{runs['many_lots']}/rebalance?risk_aversion={100 + 50 * k}")[0]
+                for k in range(3 if small else 8)
+            ]
+            results["exception: rebalance, 42,000 lots"] = big
+            many = max(big)
+        server.should_exit = True
+        thread.join(timeout=10)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    print("request over loopback HTTP, ms:" + " " * 16 + "size    first  median    p95    304 p95")
+    print("\n".join(rows))
+    solves.sort()
+    middle = solves[len(solves) // 2]
+    print(
+        f"  rebalance, {len(solves)} different settings, main: median {middle:.0f} ms, "
+        f"max {solves[-1]:.0f} ms; many_lots ({len(big)} settings): max {many:.0f} ms"
+    )
+    missed = 0
+    print("against the budget (worst case over the requests above):")
+    for name, limit in API_BUDGET_MS.items():
+        if not results[name]:
+            continue  # the small set has no payload that size
+        worst = max(results[name])
+        ok = worst <= limit or small
+        missed += not ok
+        verdict = "met" if worst <= limit else "MISSED"
+        print(f"  {name:<42}{worst:>9.1f} ms   budget {limit:>6.0f} ms   {verdict}")
+    return 1 if missed else 0
+
+
 def measure(setup: Callable[[], Work], repeats: int) -> tuple[float, int, float]:
     fn = setup()
     best, units = float("inf"), 0
@@ -754,6 +931,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--backtest", action="store_true", help="whole backtests and a study, one process each"
     )
+    parser.add_argument(
+        "--api", action="store_true", help="API response times over HTTP against their budget"
+    )
     parser.add_argument("--backtest-case", help=argparse.SUPPRESS)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--only", action="append", help="scenario name; may be repeated")
@@ -767,6 +947,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.backtest:
         return backtests(args.only, args.smoke)
+    if args.api:
+        return api_profile(args.smoke)
 
     chosen = [s for s in SCENARIOS if not args.only or s.name in args.only]
     results: dict[str, dict[str, float]] = {}

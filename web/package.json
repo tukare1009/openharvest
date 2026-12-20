@@ -1,0 +1,46 @@
+{
+  "name": "openharvest-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The openharvest workbench: a local application over the API.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node scripts/astro.mjs dev",
+    "build": "node scripts/astro.mjs build",
+    "preview": "node scripts/astro.mjs preview",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "types": "openapi-typescript openapi.json -o src/api/schema.d.ts",
+    "size": "node scripts/size.mjs",
+    "e2e": "playwright test",
+    "screens": "playwright test --config playwright.screens.config.ts",
+    "fixtures": "cd .. && uv run --extra api python -m openharvest.api.fixtures --out web/.fixtures-e2e --preset small",
+    "fixtures:review": "cd .. && uv run --extra api python -m openharvest.api.fixtures --out web/.fixtures --preset review",
+    "serve": "cd .. && uv run --extra api python -m openharvest.api --runs web/.fixtures --web web/dist",
+    "types:check": "openapi-typescript openapi.json -o .astro/schema.check.d.ts && node scripts/same.mjs .astro/schema.check.d.ts src/api/schema.d.ts",
+    "measure": "node scripts/measure.mjs"
+  },
+  "dependencies": {
+    "@astrojs/react": "^7.0.1",
+    "@observablehq/plot": "^0.6.19",
+    "@tanstack/react-table": "^8.21.3",
+    "@tanstack/react-virtual": "^3.15.4",
+    "astro": "^7.3.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "uplot": "^1.6.32"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

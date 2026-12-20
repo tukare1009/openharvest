@@ -75,7 +75,16 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
    (up to 253 factors, dense).
 6. M1 gate item not met: 23 of the 34 test companies are priced end to end.
    Eight of the rest need a source that keeps reused tickers.
-7. M7 workbench: in progress on branch `m7-workbench`, on synthetic results.
+7. M7 workbench merged (pull request 18) on synthetic results: API and six
+   screens, reviewed independently for design and engineering, findings
+   fixed, the fixes not reviewed a second time. Hand-over: `app.md`. Open:
+   the owner's sign-off on each screen; Linux visual baselines (CI compares
+   no pixels yet); no screen-reader pass; real-data screens; Lighthouse not
+   rerun after the fixes; rebalance on the 42,456-lot account takes about
+   215 ms (stated, over the 100 ms budget); the API replays through the
+   engine's private `_attach` and `_step` (wants a public state-at-day
+   method), a failed run does not record its spec, and `lot_snapshot` has
+   no `wash_eligible`.
    Then M8 study and site, M9 hardening.
 
 Symbols at every seam on real data are `str(sid)`. Read prices through
