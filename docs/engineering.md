@@ -120,6 +120,9 @@ excluded; memory is Python and numpy allocations only.
 | Risk model full fit, 3,000 stocks, 15 years, 24 factors, writing all tables | 29.2 s (25.1 s in memory) | | 1,506 MB whole process, polars capped at 4 threads |
 | Risk model one-day update, 3,000 stocks | 0.25 s | | |
 | Risk model full fit, 8,000 stocks, 15 years | 76.8 s | | 3,356 MB |
+| One 15-year weekly backtest, 500 stocks, tax-aware optimizer | 57.9 s, of which 40.5 s in the optimizer | | 389 MB |
+| Same, threshold rule | 12.6 s | | |
+| Study grid, 1,440 runs, 8 workers | 66 min | | workers 6.4 GB with mapped panels, parent 1.3 GB |
 
 The risk fit meets its 30 s budget at 3,000 stocks by under a second and does
 not meet it at 8,000; the optimized pass is open ([risk-model.md](risk-model.md)).
@@ -228,8 +231,8 @@ pull request or the benchmark output.
 | Index | | | | | |
 | Risk model | 2026-12-19 | 2026-12-19 | | 2026-12-19 | 2026-12-19 |
 | Optimizer | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 |
-| Backtester | | | | | |
-| Study runner | | | | | |
+| Backtester | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 |
+| Study runner | 2026-12-19 | 2026-12-19 | | 2026-12-19 | 2026-12-19 |
 | API | | | | | |
 | Workbench | | | | | |
 | Study site | | | | | |

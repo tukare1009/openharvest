@@ -106,7 +106,7 @@ Sorted by: `sid`, `ex_date`, `action_id`.
 | `ex_date` | date | no | First day the price reflects the action. |
 | `pay_date` | date | yes | Day cash or shares arrive, when known. |
 | `kind` | string | no | Type of action. One of: `split`, `cash_dividend`, `stock_dividend`, `return_of_capital`, `merger_cash`, `merger_stock`, `spin_off`, `ticker_change`, `delisting`, `worthless`. |
-| `ratio` | float64 | yes | New shares per old share (of `other_sid` for mergers and spin-offs). Above 0. |
+| `ratio` | float64 | yes | Shares held after the action per share held before, for a split or stock dividend (2.0 for two-for-one, 1.05 for a 5% stock dividend); shares of `other_sid` received per share held, for a stock merger or spin-off. Above 0. |
 | `cash` | float64 | yes | USD per old share, where it applies. At least 0. |
 | `other_sid` | int32 | yes | Security received, for mergers and spin-offs. At least 0. |
 | `basis_fraction` | float64 | yes | Share of the old basis that moves to `other_sid` in a spin-off. At least 0. |
@@ -241,8 +241,8 @@ Key: `run_id`.
 | `git_sha` | string | no | Code version. |
 | `params` | string | no | Parameters as JSON. |
 | `inputs_hash` | string | no | Hash of every input file. |
-| `warnings` | int32 | no | Warnings logged. At least 0. |
-| `fallbacks` | int32 | no | Times a fallback path was taken. At least 0. |
+| `warnings` | int32 | no | Events that did not stop the run but that a reader should know of: for a backtest, every counted data gap and rule applied in place of a missing fact. The run's manifest has each counter. At least 0. |
+| `fallbacks` | int32 | no | Times a fallback path was taken: for a backtest, decisions whose trade list did not come from the intended method solving the intended problem (status other than `ok`). At least 0. |
 
 Also checked:
 
@@ -342,3 +342,66 @@ Key: `run_id`, `income_id`.
 | `date` | date | no | Ex-dividend date. |
 | `shares` | float64 | no | Shares the dividend was paid on. Above 0. |
 | `amount` | float64 | no | USD received. At least 0. |
+
+## daily
+
+One row per trading day of a backtest, at the close, after that day's trades.
+
+Key: `run_id`, `date`.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `run_id` | string | no | Id of the run. |
+| `date` | date | no | Trading day. |
+| `value` | float64 | no | Account value: stocks at the mark plus cash, USD. |
+| `cash` | float64 | no | Cash, USD. Negative when a withdrawal or tax was not covered. |
+| `flow` | float64 | no | Scheduled cash paid in (negative: withdrawn) that day, USD. |
+| `tax_paid` | float64 | no | Tax settled from the account that day, USD; negative: a saving. |
+| `tax_due` | float64 | no | Tax on results realized so far and not yet settled, USD, at the run's rates and convention; negative for a saving. |
+| `dividends` | float64 | no | Cash dividends received that day, USD. At least 0. |
+| `cost` | float64 | no | Trading cost paid that day, USD. At least 0. |
+| `traded` | float64 | no | Value bought plus value sold that day, USD. At least 0. |
+| `ret` | float64 | no | Time-weighted return of the account over the day, before tax: flows and tax payments taken out, trading costs left in. Not the headline measure, which is after tax. |
+| `index_ret` | float64 | no | Total return of the index over the day. |
+| `index_level` | float64 | no | Index total-return level, normalised to 1.0 on the run's first day. At least 0. |
+| `decision` | bool | no | The strategy was asked for trades that day. |
+| `status` | string | yes | Status of the trade list; null when no decision was taken. One of: `ok`, `relaxed`, `fallback`, `hold`. |
+| `forecast_te` | float64 | yes | Annualized forecast tracking error of the holdings after the trades, computed by the engine. At least 0. |
+| `predicted_te` | float64 | yes | The strategy's own forecast of the same. At least 0. |
+| `predicted_tax` | float64 | yes | Tax the strategy predicted for its trades, USD. |
+| `booked_tax` | float64 | yes | Tax on what those trades realized in the ledger, at the same rates, USD. |
+| `names` | int32 | no | Securities held at the close. At least 0. |
+| `lots` | int32 | yes | Open tax lots when the decision was taken. At least 0. |
+
+Also checked:
+
+- a decision has a status.
+- an undecided day trades nothing.
+- forecast_te, predicted_te and lots are set exactly on decision days.
+
+## tax_year
+
+One row per calendar year of a backtest: what was realized and the tax on it. Losses are negative; carryforwards are positive amounts of loss. A year's `carry_in` is the year before's `carry_out`.
+
+Key: `run_id`, `year`.
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| `run_id` | string | no | Id of the run. |
+| `year` | int32 | no | Calendar year. At least 0. |
+| `short_term` | float64 | no | Net recognized short-term result, USD. |
+| `long_term` | float64 | no | Net recognized long-term result, USD. |
+| `disallowed` | float64 | no | Losses disallowed as wash sales, USD. At least 0. |
+| `dividends` | float64 | no | Cash dividends received, USD. At least 0. |
+| `carry_in_short` | float64 | no | Short-term loss carried in, USD. Zero under the `unlimited` convention, as is every carry column. At least 0. |
+| `carry_in_long` | float64 | no | Long-term loss carried in, USD. At least 0. |
+| `tax` | float64 | no | Tax for the year, USD; negative: a saving. |
+| `carry_out_short` | float64 | no | Short-term loss carried forward, USD. At least 0. |
+| `carry_out_long` | float64 | no | Long-term loss carried forward, USD. At least 0. |
+| `carry_left` | float64 | no | Loss carried forward out of the run's last year, short- and long-term together, USD; zero in every other year. No headline figure gives it a value. At least 0. |
+| `settled` | date | yes | Day the tax was settled; null if the run ended first. |
+| `from_account` | bool | no | The tax was paid from (or into) the account's cash. Meaningful only when `settled` is set; false otherwise. |
+
+Also checked:
+
+- only a settled year is paid from the account.

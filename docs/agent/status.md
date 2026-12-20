@@ -17,7 +17,7 @@ Updated 2026-12-19.
 ## Next
 
 Merged: M0, M1 data (pull request 10), M2 engine, M5 optimizer (pull request
-11), M4 risk model code (pull request 13), the UI design brief (signed off
+11), M4 risk model code (pull request 13), M6 backtester (pull request 14), the UI design brief (signed off
 2026-12-19). Each was reviewed by a fresh agent and fixed; the fixes to M5 and
 M4 were not reviewed a second time. Hand-overs: `data.md`, `engine.md`,
 `optimizer.md`, `risk.md`.
@@ -28,10 +28,36 @@ members first) and `openharvest-backup` nightly at 10 PM to
 `D:\Backups\openharvest`. Check progress with
 `uv run python -m openharvest.data.backfill status`.
 
-1. M6 backtester and study runner: in progress on branch `m6-backtest`, on
-   the synthetic market. Then an independent review, fixes, merge.
-2. M3 index: needs the backfill's index members. Before it, look by hand at
-   the 42 borderline company-id changes in `master/successor_candidates.parquet`.
+1. M6 backtester and study runner: merged (pull request 14) after an
+   independent review and fixes; the fixes were not reviewed a second time.
+   Synthetic only. Hand-over: `backtest.md`. Open from it:
+   - optimizer returns `hold` when a tax payment leaves cash negative (671
+     of 315,000 decisions; the account stays slightly borrowed for days):
+     fix in `optimize/`;
+   - the close-against-actions check finds 189 unexplained large moves in
+     32 securities on the real store (118 in three): data stream, before
+     any real-data run;
+   - `DAILY` and `TAX_YEAR` sit in `schemas.BACKTEST_TABLES`; fold them
+     into `TABLES` with a GOOD example each in `tests/test_schemas.py`;
+   - the stream's default tests take 36 s; mark the heavier ones `slow`
+     (whole default suite is about 115 s against a 60 s target).
+   First synthetic study (10 markets): harvesting adds about 15 bp a year
+   after tax over no harvesting when losses offset only the account's own
+   gains (`netted`, the headline convention), and about 180 bp when outside
+   gains are unlimited. Synthetic prices: mechanics only.
+2. M3 index: needs the backfill's index members. The 42 borderline
+   company-id changes in `master/successor_candidates.parquet` were read by
+   hand on 2026-12-19 (from memory of the events, to verify against the
+   filings before linking). Eight look like the same shares continuing one
+   for one and should be linked by the data stream: APA (6769 to 1841666),
+   AVGO (1649338 to 1730168), SBGI (912752 to 1971213), TPL (97517 to
+   1811074), GSM (1383571 to 1639877), FTI (1135152 to 1681459), ANGI
+   (1491778 to 1705110), KNX (929452 to 1492691; the new id is the former
+   Swift, so its earlier SWFT history must stay a separate security). Not
+   one for one, so they need a merger row and not a link: AM (1598968),
+   PDLB (ratio 1.3952), GYRO, PZG (a spin-off). Unknown: RNA, SUPN, PCAP.
+   The other 26 are a ticker reused by an unrelated company and are rightly
+   refused.
 3. M4 gate is open: no real-data accuracy yet. When the panel is full, run
    `python -m openharvest.risk validate --docs`, decide on the eigenfactor
    adjustment, and re-measure the noise correction. The fit meets its 30 s

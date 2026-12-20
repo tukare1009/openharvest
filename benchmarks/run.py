@@ -5,6 +5,7 @@
     uv run python -m benchmarks.run --check    # fail if slower than the baseline
     uv run python -m benchmarks.run --smoke    # tiny sizes: only proves they run
     uv run python -m benchmarks.run --optimizer  # solve-time distribution by size
+    uv run python -m benchmarks.run --backtest   # whole backtests and a study (minutes)
 
 Time is the best of several repeats, which is the least noisy figure for a
 single-threaded job. Peak memory is measured in a separate pass with
@@ -19,22 +20,32 @@ CI runs ``--smoke`` only: shared runners are too noisy for a timing check, so
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import subprocess
 import sys
+import tempfile
 import time
 import tracemalloc
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from openharvest import Ledger, Method, smoke
+from openharvest.backtest import proc as backtest_proc
+from openharvest.backtest import run as backtest_run
+from openharvest.backtest.spec import MarketSpec, RunConfig, RunSpec, StrategySpec
+from openharvest.backtest.synth import SynthSpec
 from openharvest.interfaces import LotBook
 from openharvest.lotbook import export_lots
 from openharvest.optimize import OptimizerConfig, TaxAwareOptimizer
 from openharvest.risk.panel import Panel
+from openharvest.study import grid as study_grid
+from openharvest.study import runner as study_runner
 from openharvest.synthetic import SyntheticMarket, make_market
 
 Work = Callable[[], int]  # does the work and returns how many units it did
@@ -541,6 +552,182 @@ def optimizer_profile(sizes: tuple[tuple[int, int, int, int | None, int | None],
         )
 
 
+# ------------------------------------------------------------------ backtests
+#
+# Whole backtests and a study are measured apart from the scenarios above:
+# each runs once, in a process of its own, so that the peak memory reported is
+# that run's and nothing else's (the operating system's figure, not
+# tracemalloc's), and so that the minutes they take stay out of ``--check``.
+
+
+def _backtest_spec(strategy: str, n_index: int, n_days: int) -> RunSpec:
+    return RunSpec(
+        market=MarketSpec(synth=SynthSpec(n_index=n_index, n_days=n_days, seed=1)),
+        strategy=StrategySpec(strategy),
+        run=RunConfig(cost_rate="0.0005"),  # type: ignore[arg-type]
+    )
+
+
+def backtest_single(strategy: str, n_index: int, n_days: int) -> dict[str, Any]:
+    """One run through ``backtest.run.execute``: build the market, simulate, write."""
+    with tempfile.TemporaryDirectory() as folder:
+        started = time.perf_counter()
+        outcome = backtest_run.execute(_backtest_spec(strategy, n_index, n_days), Path(folder))
+        wall = time.perf_counter() - started
+        seconds = outcome.manifest["seconds"]
+        return {
+            "seconds": round(wall, 2),
+            "sources_s": seconds["sources"],
+            "propose_s": seconds.get("propose", 0.0),
+            "booking_s": seconds.get("booking", 0.0),
+            "export_s": seconds.get("export", 0.0),
+            "checks_s": seconds.get("checks", 0.0),
+            "marking_s": seconds.get("marking", 0.0),
+            "actions_s": seconds.get("actions", 0.0),
+            "checkpoint_s": seconds.get("checkpoint", 0.0),
+            "finish_write_s": round(seconds.get("finish", 0.0) + seconds["write"], 2),
+            "decisions": outcome.manifest["counters"]["decisions"],
+            "trades": outcome.manifest["summary"]["trades"],
+            "peak_rss_mb": round(backtest_proc.peak_rss_mb(), 0),
+        }
+
+
+def backtest_resume(strategy: str, n_index: int, n_days: int) -> dict[str, Any]:
+    """What checkpoints cost: a run stopped at four fifths and picked up again."""
+
+    class Stop(Exception):
+        pass
+
+    spec = _backtest_spec(strategy, n_index, n_days)
+    stop_at = n_days * 4 // 5
+
+    def stop(day: int, last: int) -> None:
+        if day == stop_at:
+            raise Stop
+
+    with tempfile.TemporaryDirectory() as folder:
+        sources = backtest_run.build_sources(spec.market)
+        started = time.perf_counter()
+        with contextlib.suppress(Stop):
+            backtest_run.execute(spec, Path(folder), sources=sources, progress=stop)
+        first = time.perf_counter() - started
+        checkpoint = Path(folder) / f"{spec.run_id()}.partial" / backtest_run.CHECKPOINT
+        size = checkpoint.stat().st_size / 2**20
+        started = time.perf_counter()
+        outcome = backtest_run.execute(spec, Path(folder), sources=sources)
+        second = time.perf_counter() - started
+        every = spec.run.checkpoint_every
+        return {
+            "seconds": round(first + second, 2),
+            "to_the_stop_s": round(first, 2),
+            "resumed_s": round(second, 2),
+            "days_redone": stop_at - (stop_at // every) * every + 1,
+            "checkpoint_mb": round(size, 2),
+            "checkpoint_write_s": outcome.manifest["seconds"].get("checkpoint", 0.0),
+            "peak_rss_mb": round(backtest_proc.peak_rss_mb(), 0),
+        }
+
+
+def backtest_study(n_index: int, n_days: int, workers: int) -> dict[str, Any]:
+    """The small preset across processes, then started again with nothing to do."""
+    spec = study_grid.small(n_index=n_index, n_days=n_days)
+    with tempfile.TemporaryDirectory() as folder:
+        quiet: Callable[[str], None] = lambda line: None  # noqa: E731
+        first = study_runner.run_study(spec, Path(folder), workers=workers, log=quiet)
+        again = study_runner.run_study(spec, Path(folder), workers=workers, log=quiet)
+        return {
+            "seconds": first["seconds"],
+            "runs": first["runs"]["ran"],
+            "failed": first["runs"]["failed"],
+            "workers": workers,
+            "run_seconds_sum": first["run_seconds"]["sum"],
+            "worker_startup_s": max(first["startup_seconds"], default=0.0),
+            "panels_mb": round(first["panels"]["mb"], 1),
+            "worker_peak_rss_mb": first["memory_mb"]["worker_peak_rss_max"],
+            "start_again_s": again["seconds"],
+            "kept": again["runs"]["kept"],
+            "peak_rss_mb": round(backtest_proc.peak_rss_mb(), 0),
+        }
+
+
+BACKTESTS: dict[str, tuple[str, Callable[[], dict[str, Any]], Callable[[], dict[str, Any]]]] = {
+    "bt_threshold_500x3780": (
+        "one backtest: 500 stocks, 15 years, weekly, threshold rule",
+        lambda: backtest_single("threshold", 500, 3780),
+        lambda: backtest_single("threshold", 15, 120),
+    ),
+    "bt_tax_aware_500x3780": (
+        "one backtest: 500 stocks, 15 years, weekly, tax-aware optimizer (budget 180 s, 2 GB)",
+        lambda: backtest_single("tax_aware", 500, 3780),
+        lambda: backtest_single("tax_aware", 15, 120),
+    ),
+    "bt_resume_500x3780": (
+        "the threshold backtest stopped at four fifths and resumed from its checkpoint",
+        lambda: backtest_resume("threshold", 500, 3780),
+        lambda: backtest_resume("threshold", 15, 600),
+    ),
+    "study_small_32": (
+        "a study of 32 runs (100 stocks, 3 years) on 8 workers, then started again",
+        lambda: backtest_study(100, 756, 8),
+        lambda: backtest_study(8, 60, 2),
+    ),
+}
+
+
+def study_fraction(
+    seeds: int, workers: int | None, n_index: int = 500, n_days: int = 3780, starts: int = 12
+) -> dict[str, Any]:
+    """``seeds`` of the representative grid's ten markets, every start, strategy and convention."""
+    spec = study_grid.representative(n_index=n_index, n_days=n_days, starts=starts, seeds=seeds)
+    with tempfile.TemporaryDirectory() as folder:
+        quiet: Callable[[str], None] = lambda line: None  # noqa: E731
+        done = study_runner.run_study(spec, Path(folder), workers=workers, log=quiet)
+        memory = done["memory_mb"]
+        return {
+            "seconds": done["seconds"],
+            "runs": done["runs"]["ran"],
+            "failed": done["runs"]["failed"],
+            "workers": done["workers"],
+            "run_seconds_sum": done["run_seconds"]["sum"],
+            "longest_run_s": done["run_seconds"]["max"],
+            "worker_peak_rss_mb": memory["worker_peak_rss_max"],
+            "workers_peak_rss_sum_mb": memory["worker_peak_rss_sum"],
+            "panels_mb": round(done["panels"]["mb"], 1),
+            "peak_rss_mb": round(backtest_proc.peak_rss_mb(), 0),
+        }
+
+
+BACKTESTS["study_tenth_144"] = (
+    "a tenth of the representative study: one market's 144 runs of 500 stocks, "
+    "one worker per physical core (opt-in)",
+    lambda: study_fraction(1, None),
+    lambda: study_fraction(1, 2, 8, 120, 2),
+)
+# Too long for every pass: run only when named with --only.
+OPT_IN = frozenset({"study_tenth_144"})
+
+
+def backtests(only: list[str] | None, small: bool) -> int:
+    """Run each backtest case in a fresh process and print what it reports."""
+    failed = 0
+    for name, (what, _, _) in BACKTESTS.items():
+        if (only and name not in only) or (not only and not small and name in OPT_IN):
+            continue
+        command = [sys.executable, "-m", "benchmarks.run", "--backtest-case", name]
+        done = subprocess.run(
+            command + (["--smoke"] if small else []), capture_output=True, text=True, check=False
+        )
+        if done.returncode != 0:
+            failed += 1
+            print(f"{name}: failed\n{done.stderr}", file=sys.stderr)
+            continue
+        result = json.loads(done.stdout.strip().splitlines()[-1])
+        seconds, peak = result.pop("seconds"), result.pop("peak_rss_mb")
+        print(f"{name:<24}{seconds:>9.2f} s{peak:>8.0f} MB   {what}")
+        print("    " + ", ".join(f"{k} {v}" for k, v in result.items()))
+    return 1 if failed else 0
+
+
 def measure(setup: Callable[[], Work], repeats: int) -> tuple[float, int, float]:
     fn = setup()
     best, units = float("inf"), 0
@@ -564,12 +751,22 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--optimizer", action="store_true", help="optimizer solve times and memory by size"
     )
+    parser.add_argument(
+        "--backtest", action="store_true", help="whole backtests and a study, one process each"
+    )
+    parser.add_argument("--backtest-case", help=argparse.SUPPRESS)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--only", action="append", help="scenario name; may be repeated")
     args = parser.parse_args(argv)
     if args.optimizer:
         optimizer_profile(OPTIMIZER_SIZES)
         return 0
+    if args.backtest_case:
+        _, full, small = BACKTESTS[args.backtest_case]
+        print(json.dumps((small if args.smoke else full)()))
+        return 0
+    if args.backtest:
+        return backtests(args.only, args.smoke)
 
     chosen = [s for s in SCENARIOS if not args.only or s.name in args.only]
     results: dict[str, dict[str, float]] = {}
@@ -582,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{s.name:<20}{seconds:>9.3f} s{rate:>12,.0f} {s.unit}/s{peak:>9.1f} MB   {s.what}")
 
     if args.smoke:
-        return 0
+        return 0 if args.only else backtests(None, True)
     if args.save:
         BASELINE.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
         print(f"baseline written to {BASELINE}")

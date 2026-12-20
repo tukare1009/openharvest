@@ -198,6 +198,7 @@ REALIZATION_KINDS = (
     "merger_boot",
 )
 RUN_STATUS = ("running", "done", "failed")
+SOLVE_STATUS = ("ok", "relaxed", "fallback", "hold")
 
 C = pl.col
 
@@ -314,7 +315,9 @@ CORPORATE_ACTION = Table(
         Column(
             "ratio",
             F64,
-            "New shares per old share (of `other_sid` for mergers and spin-offs).",
+            "Shares held after the action per share held before, for a split or stock "
+            "dividend (2.0 for two-for-one, 1.05 for a 5% stock dividend); shares of "
+            "`other_sid` received per share held, for a stock merger or spin-off.",
             nullable=True,
             min=0,
             positive=True,
@@ -487,8 +490,22 @@ RUN = Table(
         Column("git_sha", STR, "Code version."),
         Column("params", STR, "Parameters as JSON."),
         Column("inputs_hash", STR, "Hash of every input file."),
-        Column("warnings", I32, "Warnings logged.", min=0),
-        Column("fallbacks", I32, "Times a fallback path was taken.", min=0),
+        Column(
+            "warnings",
+            I32,
+            "Events that did not stop the run but that a reader should know of: for a "
+            "backtest, every counted data gap and rule applied in place of a missing "
+            "fact. The run's manifest has each counter.",
+            min=0,
+        ),
+        Column(
+            "fallbacks",
+            I32,
+            "Times a fallback path was taken: for a backtest, decisions whose trade "
+            "list did not come from the intended method solving the intended problem "
+            "(status other than `ok`).",
+            min=0,
+        ),
     ),
     key=("run_id",),
     rules=(
@@ -609,6 +626,139 @@ DIVIDEND_INCOME = Table(
     key=("run_id", "income_id"),
 )
 
+DAILY = Table(
+    "daily",
+    "One row per trading day of a backtest, at the close, after that day's trades.",
+    (
+        Column("run_id", STR, "Id of the run."),
+        Column("date", DATE, "Trading day."),
+        Column("value", F64, "Account value: stocks at the mark plus cash, USD."),
+        Column("cash", F64, "Cash, USD. Negative when a withdrawal or tax was not covered."),
+        Column("flow", F64, "Scheduled cash paid in (negative: withdrawn) that day, USD."),
+        Column("tax_paid", F64, "Tax settled from the account that day, USD; negative: a saving."),
+        Column(
+            "tax_due",
+            F64,
+            "Tax on results realized so far and not yet settled, USD, at the run's "
+            "rates and convention; negative for a saving.",
+        ),
+        Column("dividends", F64, "Cash dividends received that day, USD.", min=0),
+        Column("cost", F64, "Trading cost paid that day, USD.", min=0),
+        Column("traded", F64, "Value bought plus value sold that day, USD.", min=0),
+        Column(
+            "ret",
+            F64,
+            "Time-weighted return of the account over the day, before tax: flows and "
+            "tax payments taken out, trading costs left in. Not the headline measure, "
+            "which is after tax.",
+        ),
+        Column("index_ret", F64, "Total return of the index over the day."),
+        Column(
+            "index_level",
+            F64,
+            "Index total-return level, normalised to 1.0 on the run's first day.",
+            min=0,
+        ),
+        Column("decision", BOOL, "The strategy was asked for trades that day."),
+        Column(
+            "status",
+            STR,
+            "Status of the trade list; null when no decision was taken.",
+            nullable=True,
+            allowed=SOLVE_STATUS,
+        ),
+        Column(
+            "forecast_te",
+            F64,
+            "Annualized forecast tracking error of the holdings after the trades, "
+            "computed by the engine.",
+            nullable=True,
+            min=0,
+        ),
+        Column(
+            "predicted_te",
+            F64,
+            "The strategy's own forecast of the same.",
+            nullable=True,
+            min=0,
+        ),
+        Column(
+            "predicted_tax",
+            F64,
+            "Tax the strategy predicted for its trades, USD.",
+            nullable=True,
+        ),
+        Column(
+            "booked_tax",
+            F64,
+            "Tax on what those trades realized in the ledger, at the same rates, USD.",
+            nullable=True,
+        ),
+        Column("names", I32, "Securities held at the close.", min=0),
+        Column("lots", I32, "Open tax lots when the decision was taken.", nullable=True, min=0),
+    ),
+    key=("run_id", "date"),
+    rules=(
+        Rule("a decision has a status", C("decision") == C("status").is_not_null()),
+        Rule("an undecided day trades nothing", C("decision") | (C("traded") == 0)),
+        Rule(
+            "forecast_te, predicted_te and lots are set exactly on decision days",
+            (C("decision") == C("forecast_te").is_not_null())
+            & (C("decision") == C("predicted_te").is_not_null())
+            & (C("decision") == C("lots").is_not_null()),
+        ),
+    ),
+)
+
+TAX_YEAR = Table(
+    "tax_year",
+    "One row per calendar year of a backtest: what was realized and the tax on it. "
+    "Losses are negative; carryforwards are positive amounts of loss. A year's "
+    "`carry_in` is the year before's `carry_out`.",
+    (
+        Column("run_id", STR, "Id of the run."),
+        Column("year", I32, "Calendar year.", min=0),
+        Column("short_term", F64, "Net recognized short-term result, USD."),
+        Column("long_term", F64, "Net recognized long-term result, USD."),
+        Column("disallowed", F64, "Losses disallowed as wash sales, USD.", min=0),
+        Column("dividends", F64, "Cash dividends received, USD.", min=0),
+        Column(
+            "carry_in_short",
+            F64,
+            "Short-term loss carried in, USD. Zero under the `unlimited` convention, "
+            "as is every carry column.",
+            min=0,
+        ),
+        Column("carry_in_long", F64, "Long-term loss carried in, USD.", min=0),
+        Column("tax", F64, "Tax for the year, USD; negative: a saving."),
+        Column("carry_out_short", F64, "Short-term loss carried forward, USD.", min=0),
+        Column("carry_out_long", F64, "Long-term loss carried forward, USD.", min=0),
+        Column(
+            "carry_left",
+            F64,
+            "Loss carried forward out of the run's last year, short- and long-term "
+            "together, USD; zero in every other year. No headline figure gives it a value.",
+            min=0,
+        ),
+        Column(
+            "settled", DATE, "Day the tax was settled; null if the run ended first.", nullable=True
+        ),
+        Column(
+            "from_account",
+            BOOL,
+            "The tax was paid from (or into) the account's cash. Meaningful only when "
+            "`settled` is set; false otherwise.",
+        ),
+    ),
+    key=("run_id", "year"),
+    rules=(
+        Rule(
+            "only a settled year is paid from the account",
+            C("settled").is_not_null() | ~C("from_account"),
+        ),
+    ),
+)
+
 TABLES: tuple[Table, ...] = (
     SECURITY,
     TICKER_HISTORY,
@@ -626,6 +776,8 @@ TABLES: tuple[Table, ...] = (
     REALIZATION,
     DIVIDEND_INCOME,
 )
+# Written by a backtest; listed in the contract document after ``TABLES``.
+BACKTEST_TABLES: tuple[Table, ...] = (DAILY, TAX_YEAR)
 
 
 def _type_name(dtype: pl.DataType) -> str:
@@ -663,7 +815,7 @@ def to_markdown() -> str:
         "- The ledger identifies a security by the string form of its `sid`.",
         "",
     ]
-    for t in TABLES:
+    for t in TABLES + BACKTEST_TABLES:
         lines += [f"## {t.name}", "", t.doc, ""]
         lines.append(f"Key: {', '.join(f'`{k}`' for k in t.key)}.")
         if t.sort:

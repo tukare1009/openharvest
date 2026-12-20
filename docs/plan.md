@@ -40,7 +40,7 @@ do not. Work does not move past a gate on a promise to fix something later.
 | M3 | Index | 1 day | M1 | waiting for the backfill's index members |
 | M4 | Risk model | 3 days | M0; real data from M1 | merged 2026-12-19; gate open: no real-data accuracy until the panel is full |
 | M5 | Optimizer | 3 days | M0, M2 | merged 2026-12-19 |
-| M6 | Backtester and study runner | 2 days | M2, M5 | built on synthetic data, under review (pull request 14) |
+| M6 | Backtester and study runner | 2 days | M2, M5 | merged 2026-12-19 on synthetic data (pull request 14); no real-data run yet |
 | M7 | API and workbench | 4 days | M0; live data from M6 | design brief signed off 2026-12-19; not started |
 | M8 | Study, write-up, study site | 3 days | M3, M4, M6 | |
 | M9 | Hardening and release | 2 days | all | |
