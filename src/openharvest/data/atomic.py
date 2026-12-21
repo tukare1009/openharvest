@@ -20,11 +20,17 @@ from typing import BinaryIO
 
 
 @contextlib.contextmanager
-def atomic_open(path: Path, *, overwrite: bool = True) -> Iterator[BinaryIO]:
+def atomic_open(path: Path, *, overwrite: bool = True, durable: bool = True) -> Iterator[BinaryIO]:
     """Open a temporary file that becomes ``path`` only if the block succeeds.
 
     With ``overwrite=False`` an existing target is an error and is left as is
     (raw downloads are immutable once written).
+
+    ``durable=False`` skips the flush to disk before the rename. A reader still
+    never sees a half-written file while the machine stays up; only a power
+    loss can leave a damaged file under the final name. Use it only for files
+    that can be rebuilt from others (derived tables), never for collected
+    data or a state that marks work as done.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     if not overwrite and path.exists():
@@ -34,7 +40,8 @@ def atomic_open(path: Path, *, overwrite: bool = True) -> Iterator[BinaryIO]:
         with open(temp, "xb") as handle:
             yield handle
             handle.flush()
-            os.fsync(handle.fileno())
+            if durable:
+                os.fsync(handle.fileno())
         if overwrite:
             os.replace(temp, path)
         elif os.name == "nt":

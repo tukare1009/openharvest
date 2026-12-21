@@ -18,6 +18,7 @@ from openharvest.optimize import OptimizerConfig, TaxAwareOptimizer
 from openharvest.optimize import trades as tr
 from openharvest.optimize.prepare import evaluate
 from openharvest.smoke import ThresholdOptimizer
+from tests.examples import examples
 
 from .optimizer_cases import Case, limits_of, prepared, random_case, random_risk
 
@@ -63,7 +64,7 @@ def replay(case: Case, cfg: OptimizerConfig, out) -> Fraction:
     return cash
 
 
-@settings(max_examples=500, deadline=None)
+@settings(max_examples=examples(500), deadline=None)
 @given(
     seed=st.integers(0, 10**6),
     n=st.integers(2, 9),
@@ -121,7 +122,7 @@ def test_every_trade_list_is_booked_as_predicted_with_no_wash_sale(
     assert predicted_te == pytest.approx(case.risk.tracking_error(weights, case.target), abs=1e-7)
 
 
-@settings(max_examples=400, deadline=None)
+@settings(max_examples=examples(400), deadline=None)
 @given(
     seed=st.integers(0, 10**6),
     n=st.integers(2, 9),
@@ -164,7 +165,7 @@ def test_never_worse_than_holding_or_the_threshold_stand_in(
     replay(case, cfg, out)
 
 
-@settings(max_examples=150, deadline=None)
+@settings(max_examples=examples(150), deadline=None)
 @given(seed=st.integers(0, 10**6), cfg=configs)
 def test_substantially_identical_stocks_are_never_washed_against_each_other(seed, cfg):
     """Two share classes in one group: a loss in one must not be sold while
@@ -273,7 +274,7 @@ def happen(ledger: Ledger, event, day: date, price: np.ndarray) -> None:
         pass
 
 
-@settings(max_examples=150, deadline=None)
+@settings(max_examples=examples(150), deadline=None)
 @given(
     plan=days,
     cfg=configs,

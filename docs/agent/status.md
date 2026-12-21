@@ -57,7 +57,9 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
    `python -m openharvest.risk validate --docs`, decide on the eigenfactor
    adjustment, and re-measure the noise correction. The fit with tables is over its 30 s
    budget at 3,000 stocks (30.8 to 32.7 s on five runs; 27.5 s in memory)
-   and takes 77 s at 8,000; next cuts are named in `risk.md`.
+   and takes 77 s at 8,000. The 2026-12-20 measurements ran while another
+   program used about 6.5 of 16 threads; re-measure on a quiet machine
+   (`risk.md`).
 4. Data follow-up merged (pull request 17) and both consumers switched to
    it (pull request 19; reviewed, fixed, the fixes not reviewed a second
    time): the risk model reads `shares.counts_on`, forms no return from a
@@ -71,9 +73,9 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
    `backtest.md`: the data-package requests (wrong-scale counts for eight
    issuers, Honeywell 2026-06-29 booked wrongly, five factor rows to
    retype, prices for six acquirers and CBS past 2019-12-04, twin rows, a
-   treasury flag); 42 held large moves unverified; default suite about
-   180 s against 60 s (proposal: a lighter hypothesis profile by default
-   and `pytest-xdist`); the curated backup not yet run against the real
+   treasury flag); 42 held large moves unverified; default suite now 38 to 44 s
+   on six workers (property tests draw a tenth of their examples locally,
+   the full count in CI); the curated backup not yet run against the real
    drive.
 5. Before the study grid: time the optimizer with the Ledoit-Wolf baseline
    (up to 253 factors, dense).

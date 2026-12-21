@@ -117,14 +117,20 @@ excluded; memory is Python and numpy allocations only.
 | Optimizer solve, 1,000 names, 40,000 lots | median 1.49 s, max 2.05 s | 5.0 solves a call | |
 | Optimizer solve, 500 names, name cap 250 reached in one call | median 294 ms, max 391 ms | 24 solves a call | |
 | 15-year weekly pipeline, 500 stocks, tax-aware optimizer | 42.4 s, of which 37.2 s in the optimizer | median 49 ms a call | |
-| Risk model full fit, 3,000 stocks, 15 years, 24 factors, writing all tables | 29.2 s (25.1 s in memory) | | 1,506 MB whole process, polars capped at 4 threads |
+| Risk model full fit, 3,000 stocks, 15 years, 24 factors, writing all tables | 29.2 s (25.1 s in memory) on 2026-12-19; 31.6 to 33.6 s (27.9 to 28.8 s) on a loaded machine on 2026-12-20, see risk-model.md | | 1,506 MB whole process, polars capped at 4 threads; 1,400 to 1,437 MB on 2026-12-20 |
 | Risk model one-day update, 3,000 stocks | 0.25 s | | |
 | Risk model full fit, 8,000 stocks, 15 years | 76.8 s | | 3,356 MB |
 | One 15-year weekly backtest, 500 stocks, tax-aware optimizer | 57.9 s, of which 40.5 s in the optimizer | | 389 MB |
 | Same, threshold rule | 12.6 s | | |
 | Study grid, 1,440 runs, 8 workers | 66 min | | workers 6.4 GB with mapped panels, parent 1.3 GB |
+| API read from memory, worst endpoint | 95th percentile 7.1 ms; 304 revalidation 4.8 ms | | |
+| API rebalance proposal, 100 names / 42,456 lots | median 12 ms, worst 20 ms / worst 215 ms | | |
+| API account on another day (state rebuilt from kept states) | 15 to 417 ms, 100 names; 33 ms to 1.9 s, 42,456 lots | | |
+| Workbench script per screen, compressed | 85.6 to 120.3 KB; CSS 5.4 KB | | |
+| Workbench interactions on 42,456 lots | 5 to 32 ms; table scroll 89 to 165 fps | | |
+| Test suite, default selection, 1,039 tests, six workers | 38 to 44 s (119 s on one; about 180 s before the lighter property-test default) | | |
 
-The risk fit meets its 30 s budget at 3,000 stocks by under a second and does
+The risk fit with tables is at or over its 30 s budget at 3,000 stocks and does
 not meet it at 8,000; the optimized pass is open ([risk-model.md](risk-model.md)).
 The optimizer rows come from `uv run python -m benchmarks.run --optimizer`;
 [optimizer.md](optimizer.md) has the full table and the cost of the side search.
@@ -233,6 +239,6 @@ pull request or the benchmark output.
 | Optimizer | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 |
 | Backtester | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 | 2026-12-19 |
 | Study runner | 2026-12-19 | 2026-12-19 | | 2026-12-19 | 2026-12-19 |
-| API | | | | | |
-| Workbench | | | | | |
+| API | 2026-12-20 | 2026-12-20 | 2026-12-20 | 2026-12-20 | 2026-12-20 |
+| Workbench | 2026-12-20 | 2026-12-20 | 2026-12-20 | 2026-12-20 | 2026-12-20 |
 | Study site | | | | | |

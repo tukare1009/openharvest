@@ -331,6 +331,30 @@ def _month_path(folder: Path, table: str, year: int, month: int) -> Path:
     return folder / table / f"year={year}" / f"month={month:02d}.parquet"
 
 
+def _by_month(frame: pl.DataFrame) -> list[tuple[tuple[int, int], pl.DataFrame]]:
+    """Split a frame by calendar month of its ``date`` column, rows in order.
+
+    Rows arrive in date order, so each month is one run of rows and a slice
+    (no copy). A frame out of date order is split by grouping instead.
+    """
+    dates = frame["date"]
+    month = dates.dt.year().cast(pl.Int32) * 12 + dates.dt.month().cast(pl.Int32) - 1
+    out: list[tuple[tuple[int, int], pl.DataFrame]] = []
+    if not month.is_sorted():
+        parts = frame.with_columns(month.alias("__m")).partition_by(
+            "__m", as_dict=True, maintain_order=True
+        )
+        for (code,), part in parts.items():
+            c = int(code)
+            out.append(((c // 12, c % 12 + 1), part.drop("__m")))
+        return out
+    starts = [0, *(month.diff().fill_null(0) != 0).arg_true().to_list(), len(frame)]
+    for lo, hi in zip(starts[:-1], starts[1:], strict=True):
+        c = int(month[lo])
+        out.append(((c // 12, c % 12 + 1), frame.slice(lo, hi - lo)))
+    return out
+
+
 @dataclass
 class TableWriter:
     """Collects table rows by month and writes each month file once.
@@ -349,13 +373,8 @@ class TableWriter:
             if frame.is_empty():
                 continue
             pending = self._pending.setdefault(name, {})
-            tagged = frame.with_columns(
-                pl.col("date").dt.year().alias("__y"), pl.col("date").dt.month().alias("__m")
-            )
-            for (year, month), part in tagged.partition_by(
-                ["__y", "__m"], as_dict=True, maintain_order=True
-            ).items():
-                pending.setdefault((int(year), int(month)), []).append(part.drop("__y", "__m"))
+            for key, part in _by_month(frame):
+                pending.setdefault(key, []).append(part)
             newest = max(pending)
             for key in sorted(pending):
                 if key < newest:
@@ -372,7 +391,10 @@ class TableWriter:
             new = TABLES[name].validate(new)
         else:
             new = new.cast(SIDE_TABLES[name]).select(list(SIDE_TABLES[name]))  # type: ignore[arg-type]
-        write_parquet(path, new)
+        # Derived from the state and the inputs, so not flushed to disk one by
+        # one: a power cut can damage a month file, which then fails to read
+        # and is rebuilt by a refit. The state file and meta.json stay durable.
+        write_parquet(path, new, durable=False)
         self.rows_written[name] = self.rows_written.get(name, 0) + len(new)
 
     def close(self) -> None:

@@ -9,6 +9,7 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from openharvest import Ledger, LedgerError, Method, summarize, tax_netted, tax_unlimited
+from tests.examples import examples
 
 START = date(2018, 1, 2)
 SYMBOLS = ["A", "B"]
@@ -57,7 +58,7 @@ def total(values):
     return sum(values, ZERO)
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(trades)
 def test_shares_and_dollars_are_conserved(sequence):
     ledger = run(sequence)
@@ -78,7 +79,7 @@ def test_shares_and_dollars_are_conserved(sequence):
     )
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(trades)
 def test_bounds_on_every_lot_and_sale(sequence):
     ledger = run(sequence)
@@ -100,7 +101,7 @@ def test_bounds_on_every_lot_and_sale(sequence):
             assert lot.holding_start == lot.acquired
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(trades)
 def test_wash_sales_defer_losses_but_never_destroy_them(sequence):
     """After selling everything and waiting, total recognized equals cash profit."""
@@ -113,7 +114,7 @@ def test_wash_sales_defer_losses_but_never_destroy_them(sequence):
     assert recognized == ledger.proceeds_received - ledger.cost_paid
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(trades)
 def test_against_a_ledger_without_the_wash_rule(sequence):
     """With FIFO both ledgers sell the same shares, so they differ only by deferral."""
@@ -131,7 +132,7 @@ def test_against_a_ledger_without_the_wash_rule(sequence):
         assert summarize(washed.realizations) == summarize(plain.realizations)
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=examples(200), deadline=None)
 @given(trades)
 def test_no_purchase_near_a_loss_means_no_wash_sale(sequence):
     ledger = run(sequence)
@@ -147,7 +148,7 @@ def test_no_purchase_near_a_loss_means_no_wash_sale(sequence):
             assert r.disallowed == 0
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=examples(200), deadline=None)
 @given(trades, st.fractions(min_value=Fraction(1, 4), max_value=9, max_denominator=4))
 def test_scaling_prices_scales_every_dollar_amount(sequence, k):
     base, scaled = run(sequence), run(sequence, price_scale=k)
@@ -160,7 +161,7 @@ def test_scaling_prices_scales_every_dollar_amount(sequence, k):
     ]
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=examples(200), deadline=None)
 @given(trades, st.integers(2, 5))
 def test_scaling_quantities_scales_every_dollar_amount(sequence, k):
     base, scaled = run(sequence), run(sequence, qty_scale=k)
@@ -170,7 +171,7 @@ def test_scaling_quantities_scales_every_dollar_amount(sequence, k):
     ]
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=examples(200), deadline=None)
 @given(trades)
 def test_symbols_do_not_interact(sequence):
     together = run(sequence)
@@ -373,7 +374,7 @@ def conserved(ledger: Ledger, books: Books) -> None:
     )
 
 
-@settings(max_examples=400, deadline=None)
+@settings(max_examples=examples(400), deadline=None)
 @given(events)
 def test_every_event_conserves_shares_basis_and_cash(sequence):
     play(sequence, check=conserved)
@@ -403,13 +404,13 @@ def bounded(ledger: Ledger, books: Books) -> None:
                 assert lot.holding_start == lot.acquired
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(events)
 def test_bounds_hold_after_every_event(sequence):
     play(sequence, check=bounded)
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(events)
 def test_deferred_losses_come_back_once_everything_is_closed(sequence):
     """Close every position, wait, and the recognized total is the cash profit."""
@@ -425,7 +426,7 @@ def test_deferred_losses_come_back_once_everything_is_closed(sequence):
     assert recognized == ledger.proceeds_received + ledger.capital_returned - ledger.cost_paid
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(events)
 def test_wash_rule_only_defers_under_every_event(sequence):
     """With FIFO a ledger with the rule and one without sell the same shares.
@@ -462,7 +463,7 @@ def test_wash_rule_only_defers_under_every_event(sequence):
     compare([washed, plain])
 
 
-@settings(max_examples=150, deadline=None)
+@settings(max_examples=examples(150), deadline=None)
 @given(events, st.fractions(min_value=Fraction(1, 4), max_value=9, max_denominator=4))
 def test_scaling_every_dollar_scales_every_result(sequence, k):
     def scaled(action):

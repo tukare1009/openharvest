@@ -38,6 +38,8 @@ ledger.basis("ACME")  # Fraction(1050, 1): loss moved into basis
 - [Data](docs/data.md): sources, licensing, survivorship, the forward collector
 - [Plan](docs/plan.md): phases and what is done
 - [Tax rules](docs/tax-rules.md): what the ledger models and how it is tested
+- [Interface](docs/ui.md): the workbench, its design rules and budgets; to run it, see
+  [Running the workbench](docs/ui.md#running-the-workbench)
 
 ## License
 

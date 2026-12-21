@@ -17,6 +17,7 @@ from openharvest.optimize import OptimizerConfig, TaxAwareOptimizer, qp
 from openharvest.optimize import trades as tr
 from openharvest.optimize.qp import ConicProblem, ConicSolution, Outcome, Settings
 from openharvest.smoke import ThresholdOptimizer
+from tests.examples import examples
 
 from .optimizer_cases import Case, prepared, random_case, random_risk
 from .test_optimizer_core import simple_book
@@ -50,7 +51,7 @@ def sell_everything(problem: ConicProblem, settings: Settings) -> ConicSolution:
     )
 
 
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=examples(100), deadline=None)
 @given(
     seed=st.integers(0, 10**6),
     cost=st.sampled_from([0.0, 0.001, 0.02]),
@@ -84,7 +85,7 @@ def test_the_tax_in_the_objective_is_the_tax_the_ledger_books(seed, cost, tax_we
     assert booked_list.predicted_tax == pytest.approx(booked, rel=1e-9, abs=1e-6)
 
 
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=examples(100), deadline=None)
 @given(seed=st.integers(0, 10**6), threshold=st.sampled_from([0.0, 0.05, 0.1, 0.3]))
 def test_the_fallback_rule_is_the_stand_in(seed, threshold):
     """With no cost, no buffer and no dust limit the rule's trades are the

@@ -68,6 +68,39 @@ def test_no_overwrite_refuses_and_keeps_the_original(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["raw.csv"]
 
 
+def test_only_a_durable_write_is_flushed_to_disk(tmp_path, monkeypatch):
+    synced: list[int] = []
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(fd))
+    with atomic_open(tmp_path / "kept.bin") as handle:
+        handle.write(b"a")
+    assert len(synced) == 1
+    with atomic_open(tmp_path / "derived.bin", durable=False) as handle:
+        handle.write(b"b")
+    assert len(synced) == 1
+    assert (tmp_path / "derived.bin").read_bytes() == b"b"
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_risk_month_tables_are_written_without_a_flush(tmp_path, monkeypatch):
+    from datetime import date as day
+
+    import polars as pl
+
+    from openharvest.risk.store import TableWriter
+    from openharvest.schemas import SPECIFIC_RISK
+
+    synced: list[int] = []
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(fd))
+    frame = SPECIFIC_RISK.conform(
+        pl.DataFrame({"model": ["m"], "date": [day(2020, 1, 2)], "sid": [1], "variance": [0.01]})
+    )
+    writer = TableWriter(tmp_path)
+    writer.add({"specific_risk": frame})
+    writer.close()
+    assert writer.rows_written == {"specific_risk": 1}
+    assert synced == []
+
+
 def test_sweep_removes_only_stray_temporaries(tmp_path):
     write_json(tmp_path / "keep.json", {"a": 1})
     (tmp_path / ".keep.json.deadbeef.tmp").write_bytes(b"x")

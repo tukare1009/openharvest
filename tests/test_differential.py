@@ -22,6 +22,7 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from openharvest import Ledger, LedgerError
+from tests.examples import examples
 
 from .reference import ReferenceLedger
 
@@ -221,13 +222,13 @@ def step(ledger: Ledger, ref: ReferenceLedger, today: date, op) -> None:
 
 
 @pytest.mark.slow
-@settings(max_examples=1500, deadline=None)
+@settings(max_examples=examples(1500), deadline=None)
 @given(ops)
 def test_ledger_matches_per_share_reference(sequence):
     compare(sequence)
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(
     st.sampled_from(["split", "stock_merger", "mixed_merger", "spin_off", "rename"]),
     st.sampled_from([0, 1, 29, 30]),

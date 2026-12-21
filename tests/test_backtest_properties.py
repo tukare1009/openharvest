@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 from openharvest.backtest import strategies, synth
 from openharvest.backtest.engine import Engine, Result
 from openharvest.backtest.spec import Flow, RunConfig, StrategySpec, TaxConfig
+from tests.examples import examples
 
 EVENTFUL = {
     "splits": 20.0,
@@ -168,7 +169,7 @@ def test_runs_conserve_reconcile_and_repeat(case: dict[str, Any]) -> None:
 
 
 @pytest.mark.slow
-@settings(max_examples=250, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(max_examples=examples(250), deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(cases())
 def test_runs_conserve_reconcile_and_repeat_many(case: dict[str, Any]) -> None:
     check(case)

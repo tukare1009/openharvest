@@ -29,8 +29,8 @@ __all__ = [
 ]
 
 
-def write_parquet(path: Path, df: pl.DataFrame) -> None:
-    with atomic_open(path) as handle:
+def write_parquet(path: Path, df: pl.DataFrame, *, durable: bool = True) -> None:
+    with atomic_open(path, durable=durable) as handle:
         df.write_parquet(handle, compression="zstd", statistics=True)
 
 

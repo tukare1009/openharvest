@@ -89,7 +89,7 @@ Every command takes `--polars-threads N` (default 4) before the subcommand.
   is not met at that size with a 64-bit panel in memory (the panel alone is
   2.1 GB).
 - **The fit is at the line, and over it with tables.** Five runs of `bench`
-  at 3,000 stocks on 2026-12-21, one after another with nothing else
+  at 3,000 stocks on 2026-12-20, one after another with nothing else
   started by this session: in memory 28.2, 27.5, 27.4, 27.5, 27.5 s
   (budget 30 s: met, 2.5 s to spare); with all tables written 32.7, 31.0,
   31.0, 31.2, 30.8 s (budget 30 s: **not met**, about 1 s over); peak 1,554
@@ -106,6 +106,27 @@ Every command takes `--polars-threads N` (default 4) before the subcommand.
   which 1.7 s is `fsync` (in `data/atomic.py`, not this stream's). The next
   cuts, in order: one `fsync` per table per month instead of per file
   (lead's file), and the medians by `np.partition` on the counted rows.
+- **Lead's round, 2026-12-20 evening.** Three changes, none moving the wall
+  clock measurably on a loaded machine. (1) Month tables are written without
+  `fsync` (`atomic_open(durable=False)`): they are derived and a refit
+  rebuilds them; the state file and `meta.json` stay durable. (2) The writer
+  splits a block by month with zero-copy slices instead of `partition_by`
+  (writer-thread time for the split 2.7 s to 1.7 s; process peak 1,522 to
+  1,546 MB down to 1,399 to 1,437 MB). (3) A grouped `np.partition` median
+  was tried and dropped: at 3,780 x 3,000 the row sort takes 0.10 s and the
+  grouped partition 0.17 s, so the sort stays. Five runs afterwards: in
+  memory 27.9, 28.8, 28.8, 28.7, 28.3 s; with tables 33.6, 32.8, 31.8, 32.1,
+  31.6 s; update 0.28 to 0.55 s. **During these runs another program on the
+  machine (not this repo) was using about 6.5 of 16 threads**, so these
+  figures and probably the earlier ones of the same day are inflated; the
+  2026-12-19 record (25.1 and 29.2 s) is the best available quiet-machine
+  number. Re-measure on a quiet machine before any further work here. Where
+  the writer thread's time goes with tables (one profiled run): frames 6.2
+  s, writing parquet 4.9 to 6.8 s, contract checks 3.9 s, month split 1.7 s;
+  about 18 s of work overlapping a 28 s fit and adding 3 to 5 s of wall
+  clock, which points at contention for cores and memory bandwidth rather
+  than at any single step. Compression is not the cost (a month of
+  exposures writes in 16 ms under zstd, lz4, snappy or none).
 - `bench` uses a simulated panel and so does not time the share reader. Its
   cost is in the panel build: 0.13 s on the stored panel, 0.79 s for the
   3,000 issuers with the most filings over 3,780 days (207,233 rows of

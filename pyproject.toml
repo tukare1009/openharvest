@@ -32,6 +32,7 @@ dev = [
     "cvxpy>=1.9.4",
     "scipy-stubs>=1.18.1.1",
     "httpx>=0.29.0",
+    "pytest-xdist>=3.6",
 ]
 
 [build-system]
@@ -44,8 +45,9 @@ packages = ["src/openharvest"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Long simulations are marked slow and left out by default; run everything
-# with: pytest -m "slow or not slow"
-addopts = "-q -m 'not slow'"
+# with: pytest -m "slow or not slow". Tests run on up to six worker
+# processes (pytest-xdist); pass -n 0 to run one test in this process.
+addopts = "-q -m 'not slow' -n auto --maxprocesses 6"
 markers = ["slow: long simulations, deselected by default"]
 
 [tool.ruff]

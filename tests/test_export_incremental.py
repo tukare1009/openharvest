@@ -25,6 +25,7 @@ from openharvest import Ledger, LedgerError, Method
 from openharvest.interfaces import LotBook
 from openharvest.lotbook import export_lots
 from openharvest.lots import one_year_after
+from tests.examples import examples
 
 START = date(2019, 1, 2)
 UNIVERSE = ["D", "B", "A", "C", "E"]  # deliberately not the order of first purchase
@@ -189,7 +190,7 @@ step = st.tuples(
 
 
 @pytest.mark.slow
-@settings(max_examples=350, deadline=None)
+@settings(max_examples=examples(350), deadline=None)
 @given(st.lists(step, min_size=8, max_size=40), st.booleans())
 def test_incremental_export_equals_a_rebuild_whenever_it_is_taken(steps, grouped):
     key = identical if grouped else str

@@ -19,8 +19,11 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      # The default run leaves out tests marked slow; CI runs them all.
+      # The default run leaves out tests marked slow and draws a tenth of each
+      # property test's examples; CI runs them all at full count.
       - run: uv run pytest -m "slow or not slow" --cov --cov-report=term-missing:skip-covered
+        env:
+          OPENHARVEST_FULL_EXAMPLES: "1"
       - name: Coverage floor on the tax core
         run: uv run coverage report --include="src/openharvest/ledger.py,src/openharvest/lots.py,src/openharvest/tax.py,src/openharvest/selection.py,src/openharvest/_num.py" --fail-under=99
       - name: Synthetic pipeline end to end

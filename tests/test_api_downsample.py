@@ -9,6 +9,7 @@ from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
 from openharvest.api.downsample import keep
+from tests.examples import examples
 
 values = st.floats(-1e9, 1e9, allow_nan=False, allow_infinity=False, width=64)
 
@@ -25,7 +26,7 @@ def cases(draw: st.DrawFn) -> tuple[list[np.ndarray], int]:
     return series, draw(st.integers(1, 80))
 
 
-@settings(max_examples=300, deadline=None)
+@settings(max_examples=examples(300), deadline=None)
 @given(cases())
 def test_first_last_minimum_and_maximum_of_every_series_survive(
     case: tuple[list[np.ndarray], int],
@@ -44,7 +45,7 @@ def test_first_last_minimum_and_maximum_of_every_series_survive(
             assert np.nanmax(kept) == np.nanmax(s)
 
 
-@settings(max_examples=200, deadline=None)
+@settings(max_examples=examples(200), deadline=None)
 @given(cases())
 def test_every_bucket_keeps_its_own_extremes_and_the_size_is_bounded(
     case: tuple[list[np.ndarray], int],
