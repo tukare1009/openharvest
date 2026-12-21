@@ -7,12 +7,16 @@ Point-in-time rules, each tested:
   row sees is exactly ``fundamentals.as_of(table, day)``; the fast path here
   (events sorted by availability, carried forward) is tested against that
   reference.
-- Share counts go through :func:`share_events`: each filed count is put on a
-  common split basis (which splits it already reflects is decided from its
-  filing day and its period end), checked for continuity against the last
-  accepted count, and carried to the day it is used through every later
-  split. All of a company's counts are read, however old, so the answer on a
-  day is the same whether the panel starts in 2008 or last year.
+- Share counts are the data layer's: ``share_count`` read through
+  ``data.shares.counts_on``, whose flags, split basis and choice between class
+  and company counts are decided from what was public on the day.
+  :func:`share_panel` asks it for every day of the panel in one call and is
+  tested against it day by day. All of an issuer's rows are read, however
+  old, so the answer on a day is the same whether the panel starts in 2008
+  or last year.
+- A close the data layer marks ``suspect_price`` forms no return, to it or
+  from it, and neither does a close under ``MIN_RETURN_CLOSE``. The security
+  stays covered on a suspect day at its last good close.
 - ``security.sic`` and ``security.security_type`` are today's values, not
   as-of values (the master has no history for them). Sectors therefore carry
   a small look-ahead: a company that changed its industry code is classified
@@ -22,6 +26,7 @@ Point-in-time rules, each tested:
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -30,11 +35,13 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
+from ..data import shares as share_data
 from ..data.backfill import load_actions, scan_prices
+from ..data.master import SID_SLOTS
 from ..data.paths import Layout
 from ..schemas import SECURITY
 from .panel import Panel
-from .stats import Floats, Ints
+from .stats import Bools, Floats, Ints
 
 # Sectors from SIC codes. The grouping is this project's own, made from the
 # public SIC major groups so that each sector has enough large companies to
@@ -70,10 +77,24 @@ RAW_DESCRIPTORS = (
 INSTANTS = ("Equity", "Assets")
 FLOWS = ("NetIncome", "Revenue", "OperatingIncome")
 MAX_AGE_DAYS = 460  # a balance or trailing-year value older than this is missing
-MAX_SHARE_AGE_DAYS = 550  # an older count is still used, and flagged as carried
-SHARE_JUMP = 1.5  # a count this far from the last accepted one waits for confirmation
-UNIT_STEPS = (1e3, 1e-3, 1e6, 1e-6)  # counts filed in thousands or millions, or the reverse
+SUSPECT_PRICE = "suspect_price"  # a close the data layer does not stand behind
+MIN_RETURN_CLOSE = 0.10  # no return is formed from a close under this (a cent is 10% of it)
+MAX_CAP = share_data.MAX_WORTH  # a market value above this is a count on the wrong scale
+# ... and so is one that is among the day's CAP_CHECK_RANK largest while the
+# security trades less than MIN_TURNOVER of it a day (the median of close times
+# volume over the last TURNOVER_WINDOW days, today included, with at least
+# TURNOVER_MIN_DAYS of them known). A company that large turns over a few
+# thousandths of itself a day; a count a thousand times too big leaves the
+# volume where it was. Checked only on days with at least CAP_CHECK_MIN market
+# values. The measured margins are in docs/risk-model.md.
+CAP_CHECK_RANK = 50
+MIN_TURNOVER = 5e-5
+TURNOVER_WINDOW = 63
+TURNOVER_MIN_DAYS = 21
+CAP_CHECK_MIN = 100
 EXPLAINING_CASH = 0.25  # a distribution of this share of the prior close explains a jump
+# A price factor and a cash amount on one day within this of each other are one distribution.
+SAME_DISTRIBUTION = 0.1
 YIELD_WINDOW = 252
 LIQUIDITY_WINDOW = 63
 TAIL_CALENDAR_DAYS = 430  # what a one-day update reloads: over 252 trading days plus slack
@@ -122,124 +143,256 @@ def instant_events(facts: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def share_events(
-    facts: pl.DataFrame, splits: pl.DataFrame, *, factor: float = SHARE_JUMP
-) -> tuple[pl.DataFrame, dict[str, int], pl.DataFrame]:
-    """Share-count events on a common split basis, screened for continuity.
+@dataclass(frozen=True)
+class SharePanel:
+    """Share counts in force at each close, (days, stocks), from ``share_count``.
 
-    ``facts`` are ``SharesOutstanding`` rows; ``splits`` has ``sid``,
-    ``ex_date`` and ``log_ratio``. Returns events (sid, available, period_end,
-    value) whose value is the count divided by every split up to the basis it
-    was stated on (multiply by the splits up to a day to get that day's
-    count), the counts for the report, and the filings not accepted.
-
-    *Which splits a filed count already reflects.* With ``period_end`` the day
-    the count describes and ``available`` the day the filing can be used:
-
-    - split on or before ``period_end``: reflected (the count was taken after it);
-    - split after ``available``: not reflected (it had not happened);
-    - split after ``period_end`` but on or before ``available``: either. A
-      balance-sheet count is restated for it, a cover-page count often is not.
-      The reading closer to the last accepted count is taken; with no earlier
-      count, restated.
-
-    *Continuity.* Counts are taken in the order they became available. A count
-    within ``factor`` of the last accepted one (on the common basis) is
-    accepted. One that is not, but is within ``factor`` after multiplying by
-    one of ``UNIT_STEPS``, is a unit error and is accepted corrected, however
-    often it recurs (a true change of a thousand times with no split does not
-    happen; a filer repeating a unit mistake for several quarters does).
-    Anything else waits: the last accepted count stays in force, and the new
-    level is accepted only when the next filing is within ``factor`` of it. A company's
-    first count has nothing to be checked against and is accepted, but it has
-    no standing until a second filing agrees with it: if the second differs,
-    the second replaces it (counted), and so on until two in a row agree.
-
-    Known limits, both counted in the report. A true jump in the count (a
-    re-organisation, a large merger) is used one filing late. And when a
-    company's earliest count is itself a unit error, later counts are scaled
-    to it: only prices or other fundamentals could tell, and that check
-    belongs with the data.
-
-    Nothing here looks ahead: what is in force on a day depends only on
-    filings available by then and splits that had happened by then.
+    ``value``: the security's own shares (``value_shares``: its class count, or
+    the company total when the issuer's classes could not be told apart);
+    NaN where no count is in force and for a security quoted as depositary
+    shares. ``company``: ``company_shares``, the security's class plus the
+    classes it carries that have no security of their own. ``counted``: the
+    period end of the newest row used, as an ordinal. ``basis``: an index into
+    ``SHARE_BASIS``.
     """
-    ev = instant_events(facts).filter(pl.col("value") > 0).sort(["sid", "available"])
-    by_sid: dict[int, tuple[Ints, Floats]] = {}
-    sp = splits.sort(["sid", "ex_date"])
-    if not sp.is_empty():
-        ex_all = sp.select(_ordinal("ex_date")).to_series().to_numpy()
-        lr_all = sp["log_ratio"].to_numpy()
-        sid_all = sp["sid"].to_numpy()
-        cut = np.flatnonzero(np.diff(sid_all)) + 1
-        starts = np.concatenate([[0], cut])
-        by_sid = {
-            int(sid_all[i]): (ex, np.concatenate([[0.0], np.cumsum(lr)]))
-            for i, ex, lr in zip(starts, np.split(ex_all, cut), np.split(lr_all, cut), strict=True)
-        }
-    sid_col = ev["sid"].to_list()
-    avail = ev.select(_ordinal("available")).to_series().to_numpy()
-    ended = ev.select(_ordinal("period_end")).to_series().to_numpy()
-    value = ev["value"].to_numpy()
-    bound = float(np.log(factor))
-    keep = np.zeros(len(sid_col), dtype=bool)
-    out = np.full(len(sid_col), np.nan)
-    reason: list[tuple[int, str]] = []
-    counts = dict.fromkeys(
-        (
-            "filings",
-            "accepted",
-            "unit_corrected",
-            "waiting",
-            "confirmed_by_next",
-            "replaced_unconfirmed",
-            "either_basis",
-        ),
-        0,
+
+    value: Floats
+    company: Floats
+    counted: Floats
+    basis: NDArray[np.int8]
+    points: int  # (issuer, day) pairs at which the reader was evaluated
+    rows: int  # rows of the table handed to it, after each was copied to its days
+
+
+SHARE_BASIS = ("none", "class", "company", "ads")
+_SHARE_COLUMNS = (
+    "sid",
+    "class_id",
+    "listed",
+    "role",
+    "period_end",
+    "accession",
+    "available",
+    "shares",
+    "basis_date",
+    "flag",
+    "final_flag",
+    "final_from",
+)
+_EPOCH = date(1970, 1, 1).toordinal()
+
+
+def share_panel(
+    table: pl.DataFrame,
+    splits: pl.DataFrame,
+    dates: Sequence[date],
+    sids: Ints,
+    *,
+    max_age_days: int | None = share_data.MAX_AGE_DAYS,
+) -> SharePanel:
+    """``shares.counts_on(table, day, splits)`` for every day of ``dates`` at once.
+
+    The reader of record is ``data.shares.counts_on``; calling it once per day
+    costs about 15 ms a day (68 s for the stored panel), so this builds the
+    same answers from one call. Two facts make that exact:
+
+    - *An issuer's answer changes only on a known set of days*: when one of
+      its rows becomes public, when a later filing settles a row
+      (``final_from``), when a count passes its age limit or a class passes
+      the limit after which it no longer has to be reported, and on a split's
+      ex-date. Between those days the answer is carried.
+    - *The reader only compares dates with the day asked for and with each
+      other*, and decides issuer by issuer (the securities sharing
+      ``sid // SID_SLOTS``). So an issuer's rows can be copied once per
+      change day, each copy moved in time so that its change day lands on one
+      common day and given an issuer number of its own, and the reader asked
+      about that one day.
+
+    A row is left out of the copies for days on which it can no longer
+    matter: from the day a later row of the same class is public that is
+    usable for good, sorts after it and describes a period at least as late.
+    The reader would never pick the earlier row from then on. Tests compare
+    this with ``counts_on`` day by day on invented tables, and the validation
+    run does the same on sampled days of the stored table.
+
+    Nothing looks ahead that the reader does not: a row is copied only to
+    days on or after its ``available``.
+    """
+    t_n, n = len(dates), len(sids)
+    value = np.full((t_n, n), np.nan)
+    company = np.full((t_n, n), np.nan)
+    counted = np.full((t_n, n), np.nan)
+    basis = np.zeros((t_n, n), dtype=np.int8)
+    empty = SharePanel(value, company, counted, basis, 0, 0)
+    if not t_n or not n or table.is_empty():
+        return empty
+    grid = _days(dates)
+    slots = SID_SLOTS
+    col_home = (sids // slots).astype(np.int64)
+    if (np.diff(sids) <= 0).any():
+        raise ValueError("security ids must ascend")
+    home = (pl.col("sid") // slots).cast(pl.Int64)
+    tab = (
+        table.select(_SHARE_COLUMNS)
+        .with_columns(home.alias("home"))
+        .filter(
+            pl.col("home").is_in(np.unique(col_home).tolist()) & (pl.col("available") <= dates[-1])
+        )
     )
-    last_sid, accepted, pending, settled = None, np.nan, np.nan, False
-    none = (np.empty(0, dtype=np.int64), np.zeros(1))
-    for i, sid in enumerate(sid_col):
-        if sid != last_sid:
-            last_sid, accepted, pending, settled = sid, np.nan, np.nan, False
-        ex, cum = by_sid.get(int(sid), none)
-        at_end = cum[np.searchsorted(ex, ended[i], side="right")]
-        at_avail = cum[np.searchsorted(ex, avail[i], side="right")]
-        logv = float(np.log(value[i]))
-        v = logv - at_avail  # every split up to the filing is in the count
-        if at_avail != at_end:
-            counts["either_basis"] += 1
-            other = logv - at_end
-            if np.isfinite(accepted) and abs(other - accepted) < abs(v - accepted):
-                v = other
-        counts["filings"] += 1
-        if not np.isfinite(accepted):
-            settled = False
-        elif abs(v - accepted) <= bound:
-            settled = True
-        elif (fix := [u for u in UNIT_STEPS if abs(v + np.log(u) - accepted) <= bound]) != []:
-            v += float(np.log(fix[0]))
-            counts["unit_corrected"] += 1
-            reason.append((i, f"unit error, taken as x{fix[0]:g}"))
-        elif not settled:
-            # One filing against one filing: the later one stands.
-            counts["replaced_unconfirmed"] += 1
-            reason.append((i, f"replaces an unconfirmed count x{np.exp(accepted - v):.4g} away"))
-        elif np.isfinite(pending) and abs(v - pending) <= bound:
-            counts["confirmed_by_next"] += 1
-            reason.append((i, "confirms the count that was waiting"))
-        else:
-            pending = v
-            counts["waiting"] += 1
-            reason.append((i, f"waits: x{np.exp(v - accepted):.4g} from the last accepted count"))
-            continue
-        accepted, pending = v, np.nan
-        keep[i], out[i] = True, np.exp(v)
-        counts["accepted"] += 1
-    events = ev.with_columns(pl.Series("value", out)).filter(pl.Series(keep))
-    rows = [i for i, _ in reason]
-    held = ev[rows].with_columns(pl.Series("outcome", [r for _, r in reason], dtype=pl.String))
-    return events.select("sid", "available", "period_end", "value"), counts, held
+    if tab.is_empty():
+        return empty
+    # From which day a row can no longer matter (null: never).
+    usable_from = pl.max_horizontal(
+        "available", pl.col("final_from").fill_null(pl.col("available"))
+    )
+    for_good = pl.col("flag").is_in(share_data.USABLE) & pl.col("final_flag").is_null()
+    later = (
+        tab.filter(for_good)
+        .select(
+            "home",
+            "class_id",
+            pl.col("available").alias("next_at"),
+            pl.col("period_end").alias("next_end"),
+        )
+        .sort("next_at")
+    )
+    tab = (
+        tab.with_columns(usable_from.alias("u"))
+        .sort("u")
+        .join_asof(
+            later,
+            left_on="u",
+            right_on="next_at",
+            by=["home", "class_id"],
+            strategy="forward",
+            allow_exact_matches=False,
+            check_sortedness=False,
+        )
+        .with_columns(
+            pl.when(pl.col("next_end") >= pl.col("period_end"))
+            .then(pl.col("next_at"))
+            .otherwise(None)
+            .alias("gone")
+        )
+        .drop("u", "next_at", "next_end")
+    )
+    # The days on which an issuer's answer can change.
+    changes = [
+        tab.select("home", pl.col("available").alias("day")),
+        tab.filter(pl.col("final_from").is_not_null()).select(
+            "home", pl.col("final_from").alias("day")
+        ),
+        tab.select("home", pl.lit(dates[0], dtype=pl.Date).alias("day")).unique(),
+    ]
+    if max_age_days is not None:
+        for limit in (max_age_days, share_data.REPORTED_DAYS):
+            passed = pl.col("period_end") + pl.duration(days=limit + 1)
+            changes.append(
+                tab.filter(pl.col("gone").is_null() | (pl.col("gone") > passed)).select(
+                    "home", passed.cast(pl.Date).alias("day")
+                )
+            )
+    sp = (
+        splits.select("sid", "ex_date", "ratio")
+        .with_columns(home.alias("home"))
+        .filter(
+            pl.col("home").is_in(tab["home"].unique().implode()) & (pl.col("ex_date") <= dates[-1])
+        )
+    )
+    changes.append(sp.select("home", pl.col("ex_date").alias("day")))
+    days = pl.concat(changes)
+    rows = np.searchsorted(grid, days.select(_ordinal("day")).to_series().to_numpy())
+    points = (
+        days.select("home", pl.Series("row", rows))
+        .filter(pl.col("row") < t_n)
+        .unique()
+        .sort("home", "row")
+    )
+    ev_home = points["home"].to_numpy()
+    ev_row = points["row"].to_numpy().astype(np.int64)
+    k_n = len(ev_home)
+    homes = np.unique(ev_home)
+    key = np.searchsorted(homes, ev_home) * (t_n + 1) + ev_row  # ascending
+
+    def copies(of_home: Ints, lo_row: Ints, hi_row: Ints) -> tuple[Ints, Ints]:
+        """For each item, the points of its issuer with ``lo_row <= row < hi_row``:
+        (item index, point index), one pair per copy."""
+        h = np.searchsorted(homes, of_home) * (t_n + 1)
+        start = np.searchsorted(key, h + lo_row)
+        stop = np.maximum(np.searchsorted(key, h + hi_row), start)
+        count = stop - start
+        item = np.repeat(np.arange(len(of_home)), count)
+        first = np.repeat(start - (np.cumsum(count) - count), count)
+        return item, np.arange(int(count.sum())) + first
+
+    avail_row = np.searchsorted(grid, tab.select(_ordinal("available")).to_series().to_numpy())
+    gone = tab.select(_ordinal("gone")).to_series()
+    gone_row = np.where(
+        gone.is_null().to_numpy(), t_n, np.searchsorted(grid, gone.fill_null(0).to_numpy())
+    )
+    item, point = copies(tab["home"].to_numpy(), avail_row, gone_row)
+    anchor = grid[-1]
+    shift = pl.Series("shift", (anchor - grid[ev_row[point]]).astype(np.int32))
+    moved = [
+        ((pl.col(c).cast(pl.Int32) + pl.col("shift")).cast(pl.Date)).alias(c)
+        for c in ("period_end", "available", "basis_date", "final_from")
+    ]
+    pseudo = (pl.Series("point", point) + 1) * slots
+    copied = (
+        tab[item]
+        .with_columns(shift, pseudo.alias("issuer"))
+        .with_columns(*moved, (pl.col("issuer") + pl.col("sid") % slots).alias("sid"))
+        .select(_SHARE_COLUMNS)
+    )
+    # A split matters to a point from its ex-date on.
+    ex_row = np.searchsorted(grid, sp.select(_ordinal("ex_date")).to_series().to_numpy())
+    s_item, s_point = copies(sp["home"].to_numpy(), ex_row, np.full(len(sp), t_n))
+    s_shift = pl.Series("shift", (anchor - grid[ev_row[s_point]]).astype(np.int32))
+    copied_splits = (
+        sp[s_item]
+        .with_columns(s_shift, ((pl.Series("point", s_point) + 1) * slots).alias("issuer"))
+        .with_columns(
+            (pl.col("ex_date").cast(pl.Int32) + pl.col("shift")).cast(pl.Date).alias("ex_date"),
+            (pl.col("issuer") + pl.col("sid") % slots).alias("sid"),
+        )
+        .select("sid", "ex_date", "ratio")
+    )
+    got = share_data.counts_on(copied, dates[-1], copied_splits, max_age_days=max_age_days)
+    # Every point is an event for each column of its issuer, count or no count.
+    lo = np.searchsorted(col_home, ev_home, side="left")
+    hi = np.searchsorted(col_home, ev_home, side="right")
+    width = hi - lo
+    at_row = np.repeat(ev_row, width)
+    at_col = np.arange(int(width.sum())) + np.repeat(lo - (np.cumsum(width) - width), width)
+    event = np.zeros((t_n, n), dtype=bool)
+    event[at_row, at_col] = True
+    if not got.is_empty():
+        g_point = (got["sid"].to_numpy() // slots - 1).astype(np.int64)
+        g_sid = ev_home[g_point] * slots + got["sid"].to_numpy() % slots
+        c = np.searchsorted(sids, g_sid)
+        ok = (c < n) & (sids[np.minimum(c, n - 1)] == g_sid)
+        r, c, g_point = ev_row[g_point][ok], c[ok], g_point[ok]
+        own = got["value_shares"].fill_null(np.nan).to_numpy()[ok]
+        value[r, c] = np.where(own > 0, own, np.nan)
+        whole = got["company_shares"].fill_null(np.nan).to_numpy()[ok]
+        company[r, c] = np.where(whole > 0, whole, np.nan)
+        ended = got.select(_ordinal("period_end")).to_series().to_numpy()[ok]
+        counted[r, c] = ended - (anchor - grid[ev_row[g_point]])
+        code = {name: i for i, name in enumerate(SHARE_BASIS)}
+        basis[r, c] = np.array([code[b] for b in got["basis"].to_list()], dtype=np.int8)[ok]
+    idx = np.where(event, np.arange(t_n)[:, None], -1)
+    np.maximum.accumulate(idx, axis=0, out=idx)
+    seen = idx >= 0
+    idx = np.maximum(idx, 0)
+    cols = np.arange(n)[None, :]
+    return SharePanel(
+        value=np.where(seen, value[idx, cols], np.nan),
+        company=np.where(seen, company[idx, cols], np.nan),
+        counted=np.where(seen, counted[idx, cols], np.nan),
+        basis=np.where(seen, basis[idx, cols], 0).astype(np.int8),
+        points=k_n,
+        rows=len(copied),
+    )
 
 
 def ttm_events(facts: pl.DataFrame) -> pl.DataFrame:
@@ -423,9 +576,68 @@ class Inputs:
     """The contract tables a panel is built from, already loaded."""
 
     security: pl.DataFrame
-    prices: pl.DataFrame  # sid, date, close, volume (one row per security and day)
+    # sid, date, close, volume, suspect: one row per security and day.
+    prices: pl.DataFrame
     actions: pl.DataFrame
     fundamentals: pl.DataFrame
+    # ``share_count`` rows of every issuer with a priced security, however old.
+    share_count: pl.DataFrame
+
+
+def untraded_giants(cap: Floats, traded: Floats) -> Bools:
+    """Market values too large for how little the security trades.
+
+    ``cap`` and ``traded`` (dollars traded that day) are (days, securities).
+    True where the market value is among the day's ``CAP_CHECK_RANK`` largest
+    and the median of ``traded`` over the trailing ``TURNOVER_WINDOW`` days,
+    that day included, is under ``MIN_TURNOVER`` of it. Nothing after the day
+    is read. A security with fewer than ``TURNOVER_MIN_DAYS`` known volumes in
+    the window is not judged, and nor is a day with fewer than
+    ``CAP_CHECK_MIN`` market values: among a few dozen stocks every one is
+    "among the largest" and a thinly traded small company would be refused.
+    """
+    t_n, n = cap.shape
+    out = np.zeros((t_n, n), dtype=bool)
+    if not t_n or n < CAP_CHECK_MIN:
+        return out
+    ranked = np.where(np.isfinite(cap), cap, 0.0)
+    enough = (ranked > 0).sum(axis=1) >= CAP_CHECK_MIN
+    bar = np.partition(ranked, n - CAP_CHECK_RANK, axis=1)[:, n - CAP_CHECK_RANK]
+    large = (ranked >= bar[:, None]) & (ranked > 0) & enough[:, None]
+    cols = np.flatnonzero(large.any(axis=0))
+    if not len(cols):
+        return out
+    pad = np.full((TURNOVER_WINDOW - 1, n), np.nan)
+    step = 64
+    with warnings.catch_warnings(), np.errstate(invalid="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)  # windows with no volume at all
+        for k in range(0, len(cols), step):
+            pick = cols[k : k + step]
+            rows = np.flatnonzero(large[:, pick].any(axis=1))
+            lo, hi = int(rows[0]), int(rows[-1]) + 1
+            series = np.concatenate([pad[:, pick], traded[:, pick]])[lo : hi + TURNOVER_WINDOW - 1]
+            windows = np.lib.stride_tricks.sliding_window_view(series, TURNOVER_WINDOW, axis=0)
+            known = np.isfinite(windows).sum(axis=-1) >= TURNOVER_MIN_DAYS
+            typical = np.nanmedian(windows, axis=-1)
+            thin = known & (typical < MIN_TURNOVER * cap[lo:hi, pick])
+            out[lo:hi, pick] = thin & large[lo:hi, pick]
+    return out
+
+
+def one_price_per_day(rows: pl.DataFrame) -> pl.DataFrame:
+    """One row per security and day from rows that may come from several sources.
+
+    A row whose source ends in ``suspect_price`` loses to any row that does
+    not; among equals the first source in name order is taken. ``suspect`` is
+    true where the row kept is a suspect one: that close is not to be used.
+    """
+    suspect = pl.col("source").str.ends_with(SUSPECT_PRICE)
+    return (
+        rows.with_columns(suspect.alias("suspect"))
+        .sort(["sid", "date", "suspect", "source"])
+        .unique(subset=["sid", "date"], keep="first", maintain_order=True)
+        .drop("source")
+    )
 
 
 def load_inputs(
@@ -433,34 +645,34 @@ def load_inputs(
 ) -> Inputs:
     """Read what a panel from ``start`` needs. Prices only through ``scan_prices``."""
     security = SECURITY.validate(pl.read_parquet(layout.master / "security.parquet"))
-    scan = scan_prices(layout).filter(pl.col("date") >= start)
+    whole = scan_prices(layout)
     if end is not None:
-        scan = scan.filter(pl.col("date") <= end)
+        whole = whole.filter(pl.col("date") <= end)
     if sids is not None:
-        scan = scan.filter(pl.col("sid").is_in(list(sids)))
-    prices = (
-        scan.select("sid", "date", "source", "close", "volume")
+        whole = whole.filter(pl.col("sid").is_in(list(sids)))
+    prices = one_price_per_day(
+        whole.filter(pl.col("date") >= start)
+        .select("sid", "date", "source", "close", "volume")
         .collect()
-        .sort(["sid", "date", "source"])
-        .unique(subset=["sid", "date"], keep="first", maintain_order=True)
-        .drop("source")
     )
     have = prices["sid"].unique().to_list()
     actions = load_actions(layout).filter(pl.col("sid").is_in(have))
-    concepts = ["SharesOutstanding", *INSTANTS, *FLOWS]
+    # Facts attach to an issuer's primary security: read them for every
+    # security of the issuers priced, so a second class can use them.
+    ciks = security.filter(pl.col("sid").is_in(have))["cik"].unique()
+    kin = security.filter(pl.col("cik").is_in(ciks.implode()))["sid"].to_list()
     fund = pl.scan_parquet(layout.fundamentals / "fundamental_pit.parquet").filter(
-        pl.col("sid").is_in(have)
-        & pl.col("concept").is_in(concepts)
-        & pl.col("unit").is_in(["USD", "shares"])
-        # Share counts are screened in sequence, so all of them are read.
-        & (
-            (pl.col("period_end") >= start - timedelta(days=FUND_LOOKBACK_DAYS))
-            | (pl.col("concept") == "SharesOutstanding")
-        )
+        pl.col("sid").is_in(sorted(set(kin) | set(have)))
+        & pl.col("concept").is_in([*INSTANTS, *FLOWS])
+        & (pl.col("unit") == "USD")
+        & (pl.col("period_end") >= start - timedelta(days=FUND_LOOKBACK_DAYS))
     )
+    homes = sorted({int(s) // SID_SLOTS for s in have})
+    counts = share_data.load(layout).filter((pl.col("sid") // SID_SLOTS).is_in(homes))
     if end is not None:
         fund = fund.filter(pl.col("available") <= end)
-    return Inputs(security, prices, actions, fund.collect())
+        counts = counts.filter(pl.col("available") <= end)
+    return Inputs(security, prices, actions, fund.collect(), counts)
 
 
 def build_panel(
@@ -470,27 +682,45 @@ def build_panel(
     extra_sids: Sequence[int] = (),
     raw_dtype: type[np.floating] = np.float32,
 ) -> tuple[Panel, dict[str, object]]:
-    """The panel over every day and security in ``inputs.prices``.
+    """The panel over every day in ``inputs.prices`` and every security of ``types``.
 
     Returns, caps and prices are float64. The raw descriptors are float32 by
     default: they are ranked and standardized before use, and at 8,000 stocks
     over fifteen years each one is 240 MB as float64. Intermediate arrays are
     freed as they are used up.
 
+    Market value. ``cap`` is the security's own: its close times
+    ``value_shares`` (its class count; the company total for an issuer whose
+    classes could not be told apart, ``basis = company``). ``size_cap`` is
+    the company's: the sum over the issuer's priced securities, of any type,
+    of close times ``company_shares``. Size and the two ratios to market
+    value (book to price, earnings yield) use the company's; weights use the
+    security's. A security quoted as depositary shares (``basis = ads``) has
+    no ``value_shares``: no market value is formed and it is covered by the
+    ``no_cap`` rule.
+
     ``extra_sids`` adds columns with no data (a state may still hold securities
     that have stopped trading). Returns the panel and counts for the report.
     """
     sec = inputs.security.filter(pl.col("security_type").is_in(types))
-    prices = inputs.prices.join(sec.select("sid"), on="sid", how="semi")
-    dates: list[date] = prices["date"].unique().sort().to_list()
-    sid_list = sorted(set(prices["sid"].unique().to_list()) | {int(s) for s in extra_sids})
-    sids = np.array(sid_list, dtype=np.int64)
-    t_n, n = len(dates), len(sids)
+    prices = inputs.prices
+    dates: list[date] = (
+        prices.join(sec.select("sid"), on="sid", how="semi")["date"].unique().sort().to_list()
+    )
+    kept = set(prices.join(sec.select("sid"), on="sid", how="semi")["sid"].unique().to_list())
+    kept |= {int(s) for s in extra_sids}
+    # Every priced security is laid out, so that a company's value can be
+    # summed over its classes; the panel keeps the columns of ``types``.
+    all_list = sorted(set(prices["sid"].unique().to_list()) | kept)
+    all_sids = np.array(all_list, dtype=np.int64)
+    keep = np.array([s in kept for s in all_list], dtype=bool)
+    t_n, n_all = len(dates), len(all_list)
     grid = _days(dates)
-    pos = {s: i for i, s in enumerate(sid_list)}
+    pos = {s: i for i, s in enumerate(all_list)}
+    prices = prices.filter(pl.col("date").is_in(dates)) if t_n else prices.clear()
 
     def scatter(frame: pl.DataFrame, day_col: str, value_col: str, fill: float) -> Floats:
-        out = np.full((t_n, n), fill)
+        out = np.full((t_n, n_all), fill)
         if frame.is_empty() or not t_n:
             return out
         rows = np.searchsorted(grid, frame.select(_ordinal(day_col)).to_series().to_numpy())
@@ -499,28 +729,58 @@ def build_panel(
         np.add.at(out, (rows[ok], cols[ok]), frame[value_col].to_numpy()[ok] - fill)
         return out
 
-    close = np.full((t_n, n), np.nan)
-    volume = np.full((t_n, n), np.nan)
+    quote = np.full((t_n, n_all), np.nan)  # the close as stored
+    volume = np.full((t_n, n_all), np.nan)
+    suspect = np.zeros((t_n, n_all), dtype=bool)
     if t_n:
         r = np.searchsorted(grid, prices.select(_ordinal("date")).to_series().to_numpy())
         c = np.array([pos[int(s)] for s in prices["sid"].to_list()], dtype=np.int64)
-        close[r, c] = prices["close"].to_numpy()
+        quote[r, c] = prices["close"].to_numpy()
         volume[r, c] = prices["volume"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+        suspect[r, c] = prices["suspect"].to_numpy()
+    # ``good``: closes a return may be formed from. ``close``: what the
+    # security is carried at, which on a suspect day is its last good close.
+    good = np.where(suspect, np.nan, quote)
+    last = np.where(np.isfinite(good), np.arange(t_n)[:, None], -1)
+    if t_n:
+        np.maximum.accumulate(last, axis=0, out=last)
+    prior = np.where(last >= 0, good[np.maximum(last, 0), np.arange(n_all)[None, :]], np.nan)
+    close = np.where(suspect, prior, quote)
+    volume[suspect] = np.nan
+    dollars = good * volume  # traded that day, at the close
+    del quote, last, prior
 
-    acts = inputs.actions.filter(pl.col("sid").is_in(sid_list))
+    acts = inputs.actions.filter(pl.col("sid").is_in(all_list))
     first_day = dates[0] if dates else date.max
-    splits = acts.filter(pl.col("kind").is_in(["split", "stock_dividend"])).select(
-        "sid", "ex_date", pl.col("ratio").log().alias("log_ratio")
+    restated = acts.filter(pl.col("kind").is_in(["split", "stock_dividend"])).select(
+        "sid", "ex_date", "source", pl.col("ratio").log().alias("log_ratio")
     )
-    in_grid = splits.filter(pl.col("ex_date") >= first_day)
+    in_grid = restated.filter(pl.col("ex_date") >= first_day)
+    # Every factor the vendor applied moved the close, so returns use them all,
+    # read as the backtester reads them (``backtest.market.resolve``): a real
+    # split, and a vendor factor under 1, multiply the shares held; a vendor
+    # factor f above 1 is value that left, worth ``1 - 1/f`` of the last close
+    # per share then held.
+    vendor = pl.col("source").str.ends_with("adjustment_factor")
+    left_rows = in_grid.filter(vendor & (pl.col("log_ratio") > 0)).with_columns(
+        (1.0 - (-pl.col("log_ratio")).exp()).alias("share")
+    )
     log_ratio = scatter(in_grid, "ex_date", "log_ratio", 0.0)
+    left_share = scatter(left_rows, "ex_date", "share", 0.0)  # of the last close, per old share
+    log_held = log_ratio - scatter(left_rows, "ex_date", "log_ratio", 0.0)
+    real_log = scatter(in_grid.filter(~vendor), "ex_date", "log_ratio", 0.0)
+    # Share counts and per-share amounts are restated by real splits only.
+    true_splits = share_data.split_rows(acts)
+    logs = true_splits.with_columns(pl.col("ratio").log().alias("log_ratio"))
     before = (
-        splits.filter(pl.col("ex_date") < first_day).group_by("sid").agg(pl.col("log_ratio").sum())
+        logs.filter(pl.col("ex_date") < first_day).group_by("sid").agg(pl.col("log_ratio").sum())
     )
-    base = np.zeros(n)
+    base = np.zeros(n_all)
     for s, v in zip(before["sid"].to_list(), before["log_ratio"].to_list(), strict=True):
         base[pos[int(s)]] = v
-    cum_split = base[None, :] + np.cumsum(log_ratio, axis=0)  # log of shares per original share
+    split_only = scatter(logs.filter(pl.col("ex_date") >= first_day), "ex_date", "log_ratio", 0.0)
+    cum_split = base[None, :] + np.cumsum(split_only, axis=0)  # log of shares per original share
+    del split_only
     cash = acts.filter(
         pl.col("kind").is_in(["cash_dividend", "return_of_capital"])
         & (pl.col("ex_date") >= first_day)
@@ -533,69 +793,151 @@ def build_panel(
     )
     dividend = scatter(ordinary.select("sid", "ex_date", "cash"), "ex_date", "cash", 0.0)
 
-    ret = np.full((t_n, n), np.nan)
+    ret = np.full((t_n, n_all), np.nan)
     explained = log_ratio != 0.0
+    twice = np.zeros((t_n, n_all), dtype=bool)
+    by_suspect = by_low = 0
     with np.errstate(invalid="ignore", divide="ignore"):
         if t_n > 1:
-            ret[1:] = (close[1:] * np.exp(log_ratio[1:]) + paid[1:]) / close[:-1] - 1.0
-            explained[1:] |= dividend[1:] >= EXPLAINING_CASH * close[:-1]
+            # The vendor writes some spin-offs as a price factor and as cash on
+            # the same day. The factor already carries the value that left.
+            # Both per share held after the day's real splits, as cash is stated.
+            left = good[:-1] * np.exp(-real_log[1:]) * left_share[1:]
+            twice[1:] = (
+                (left_share[1:] > 0)
+                & (paid[1:] > 0)
+                & (np.abs(paid[1:] / left - 1.0) <= SAME_DISTRIBUTION)
+            )
+            paid[twice] = 0.0
+            dividend[twice] = 0.0
+            # Cash on a split's ex-date is per share as it trades that day,
+            # after the split: a holder of one old share gets it on every
+            # share the split left him with.
+            held = np.exp(log_held[1:])
+            ret[1:] = held * (good[1:] + paid[1:]) / good[:-1] + left_share[1:] - 1.0
+            was = held * (close[1:] + paid[1:]) / close[:-1] + left_share[1:] - 1.0
+            by_suspect = int((np.isfinite(was) & (suspect[1:] | suspect[:-1])).sum())
+            low = good[:-1] < MIN_RETURN_CLOSE
+            by_low = int((np.isfinite(ret[1:]) & low).sum())
+            ret[1:][low] = np.nan
+            explained[1:] |= held * dividend[1:] >= EXPLAINING_CASH * good[:-1]
+            del was, low, left, held
     ret[~np.isfinite(ret)] = np.nan
     # A distribution the data layer could not vouch for: the day's return is
     # not used at all (the model holds it out and counts it).
-    suspect = cash.filter(pl.col("source").str.contains("suspect"))
-    flagged = scatter(suspect.select("sid", "ex_date", "cash"), "ex_date", "cash", 0.0) != 0.0
-    del paid, log_ratio
+    flagged_rows = cash.filter(pl.col("source").str.contains("suspect"))
+    flagged = scatter(flagged_rows.select("sid", "ex_date", "cash"), "ex_date", "cash", 0.0) != 0.0
+    del paid, log_ratio, log_held, real_log, left_share, good
 
-    fund = inputs.fundamentals
-    by_concept = {
-        name: fund.filter(pl.col("concept") == name)
-        for name in ("SharesOutstanding", *INSTANTS, *FLOWS)
-    }
-    sh, share_counts, share_held = share_events(
-        by_concept["SharesOutstanding"].filter(pl.col("unit") == "shares"), splits
-    )
-    base_shares, counted = carry_forward(sh, dates, sids, 10**9)
-    shares = base_shares * np.exp(cum_split)
-    del base_shares
-    cap = close * shares
+    sh = share_panel(inputs.share_count, true_splits, dates, all_sids)
+    cap = close * sh.value
     cap[~(np.isfinite(cap) & (cap > 0))] = np.nan
-    with np.errstate(invalid="ignore"):
-        cap_flag = ((grid[:, None] - counted) > MAX_SHARE_AGE_DAYS) & np.isfinite(cap)
-    del counted
+    # Last resort against a count on the wrong scale (a filing in thousands
+    # read as units): the data layer's own bound, then :func:`untraded_giants`.
+    over = (cap > MAX_CAP) | untraded_giants(cap, dollars)
+    cap[over] = np.nan
+    # The company's value: every priced class at its own price.
+    part = close * sh.company
+    part[~(np.isfinite(part) & (part > 0)) | over] = 0.0
+    home = all_sids // SID_SLOTS
+    starts = np.flatnonzero(np.concatenate([[True], home[1:] != home[:-1]]))
+    if n_all and t_n:
+        group = np.cumsum(np.concatenate([[0], (home[1:] != home[:-1]).astype(np.int64)]))
+        size_cap = np.add.reduceat(part, starts, axis=1)[:, group]
+    else:
+        size_cap = np.zeros((t_n, n_all))
+    size_cap = np.where(np.isfinite(cap) & (size_cap > 0), size_cap, cap)
+    del part
+    shares = sh.value
     traded = np.isfinite(close)
+    basis_days = {
+        name: int((traded & (sh.basis == i))[:, keep].sum()) for i, name in enumerate(SHARE_BASIS)
+    }
 
-    usd = {k: v.filter(pl.col("unit") == "USD") for k, v in by_concept.items()}
+    # The panel's own columns from here on.
+    sid_list = [s for s, k in zip(all_list, keep, strict=True) if k]
+    sids = all_sids[keep]
+    n = len(sid_list)
+    close, volume, ret, cap, size_cap, shares = (
+        np.ascontiguousarray(x[:, keep]) for x in (close, volume, ret, cap, size_cap, shares)
+    )
+    explained, flagged, traded, suspect = (
+        np.ascontiguousarray(x[:, keep]) for x in (explained, flagged, traded, suspect)
+    )
+    dividend, cum_split = dividend[:, keep], cum_split[:, keep]
+    over_n, twice_n = int(over[:, keep].sum()), int(twice[:, keep].sum())
+    over_sids = all_sids[keep][over[:, keep].any(axis=0)].astype(int).tolist()
+    over_spans = []
+    for j in np.flatnonzero(keep & over.any(axis=0)):
+        rows = np.flatnonzero(over[:, j])
+        for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1):
+            over_spans.append(
+                {
+                    "sid": int(all_sids[j]),
+                    "first": dates[int(run[0])].isoformat(),
+                    "last": dates[int(run[-1])].isoformat(),
+                    "days": len(run),
+                }
+            )
+    del over, twice
+
+    # A second class of an issuer has no facts of its own: it reads the
+    # issuer's, which sit on one security of the same company id.
+    fund = inputs.fundamentals
+    owner = dict(
+        zip(inputs.security["sid"].to_list(), inputs.security["cik"].to_list(), strict=True)
+    )
+    with_facts: dict[int, list[int]] = {}
+    for s in fund["sid"].unique().to_list():
+        with_facts.setdefault(owner.get(int(s), -1), []).append(int(s))
+    borrowed: dict[int, int] = {}
+    for s in sid_list:
+        source = with_facts.get(owner.get(s, -2), [])
+        if s not in source and len(source) == 1:
+            borrowed[s] = source[0]
+    if borrowed:
+        lent = pl.DataFrame(
+            {"sid": list(borrowed.values()), "to": list(borrowed.keys())},
+            schema={"sid": fund.schema["sid"], "to": fund.schema["sid"]},
+        )
+        fund = pl.concat(
+            [
+                fund,
+                fund.join(lent, on="sid").with_columns(pl.col("to").alias("sid")).drop("to"),
+            ]
+        )
+    usd = {name: fund.filter(pl.col("concept") == name) for name in (*INSTANTS, *FLOWS)}
     raw: dict[str, NDArray[np.floating]] = {}
 
-    def keep(name: str, a: Floats) -> None:
+    def keep_raw(name: str, a: Floats) -> None:
         a[~np.isfinite(a) | ~np.isfinite(cap)] = np.nan
         raw[name] = np.ascontiguousarray(a, dtype=raw_dtype)
 
     with np.errstate(invalid="ignore", divide="ignore"):
         equity, _ = carry_forward(instant_events(usd["Equity"]), dates, sids, MAX_AGE_DAYS)
-        keep("book_to_price", equity / cap)
+        keep_raw("book_to_price", equity / size_cap)
         assets, _ = carry_forward(instant_events(usd["Assets"]), dates, sids, MAX_AGE_DAYS)
-        keep("leverage", np.where(assets > 0, 1.0 - equity / assets, np.nan))
+        keep_raw("leverage", np.where(assets > 0, 1.0 - equity / assets, np.nan))
         del equity
         income, _ = carry_forward(ttm_events(usd["NetIncome"]), dates, sids, MAX_AGE_DAYS)
-        keep("earnings_yield", income / cap)
+        keep_raw("earnings_yield", income / size_cap)
         revenue, _ = carry_forward(ttm_events(usd["Revenue"]), dates, sids, MAX_AGE_DAYS)
         # Growth compares the trailing year with the one a year (252 trading
         # days) earlier.
         year_ago = np.full((t_n, n), np.nan)
         if t_n > YIELD_WINDOW:
             year_ago[YIELD_WINDOW:] = revenue[:-YIELD_WINDOW]
-        keep("growth", np.where(year_ago > 0, revenue / year_ago - 1.0, np.nan))
+        keep_raw("growth", np.where(year_ago > 0, revenue / year_ago - 1.0, np.nan))
         del revenue, year_ago
         operating, _ = carry_forward(ttm_events(usd["OperatingIncome"]), dates, sids, MAX_AGE_DAYS)
         profit = np.where(np.isfinite(operating), operating, income)
-        keep("profitability", np.where(assets > 0, profit / assets, np.nan))
+        keep_raw("profitability", np.where(assets > 0, profit / assets, np.nan))
         del operating, income, profit, assets
         # Dividends of the last year, each restated to today's share basis.
         per_base = _rolling_sum(dividend * np.exp(cum_split), YIELD_WINDOW) * np.exp(-cum_split)
         seen = _rolling_sum(traded.astype(np.float64), YIELD_WINDOW)
         whole = (np.arange(t_n) >= YIELD_WINDOW - 1)[:, None]
-        keep("dividend_yield", np.where(whole & (seen >= 200), per_base / close, np.nan))
+        keep_raw("dividend_yield", np.where(whole & (seen >= 200), per_base / close, np.nan))
         del per_base, seen, dividend, cum_split
         turn = np.where(np.isfinite(volume) & (shares > 0), volume / shares, np.nan)
         del volume, shares
@@ -604,7 +946,9 @@ def build_panel(
         mean = _rolling_sum(np.where(got, turn, 0.0), LIQUIDITY_WINDOW) / days_got
         del turn, got
         whole_l = (np.arange(t_n) >= LIQUIDITY_WINDOW - 1)[:, None]
-        keep("liquidity", np.where((days_got >= 42) & whole_l & (mean > 0), np.log(mean), np.nan))
+        keep_raw(
+            "liquidity", np.where((days_got >= 42) & whole_l & (mean > 0), np.log(mean), np.nan)
+        )
         del mean, days_got
 
     sic = dict(zip(sec["sid"].to_list(), sec["sic"].to_list(), strict=True))
@@ -621,33 +965,35 @@ def build_panel(
         price=close,
         explained=explained,
         flagged=flagged,
-        cap_flag=cap_flag.astype(np.uint8),
+        # Every cap is from a count in date: the reader drops older ones.
+        cap_flag=np.zeros((t_n, n), dtype=np.uint8),
+        size_cap=size_cap,
     )
     no_cap = traded & ~np.isfinite(cap)
-    # Stock-days on which a newer count was on file but waiting to be confirmed.
-    waited = 0
-    waits = share_held.filter(pl.col("outcome").str.starts_with("waits"))
-    for sid_w, day_w in zip(waits["sid"].to_list(), waits["available"].to_list(), strict=True):
-        if int(sid_w) not in pos:
-            continue
-        later = sh.filter((pl.col("sid") == sid_w) & (pl.col("available") > day_w))["available"]
-        stop = later.min() if len(later) else date.max
-        lo, hi = np.searchsorted(grid, [day_w.toordinal(), stop.toordinal()])  # type: ignore[union-attr]
-        waited += int(traded[lo:hi, pos[int(sid_w)]].sum())
+    never = traded.any(axis=0) & ~np.isfinite(cap).any(axis=0)
     stats: dict[str, object] = {
         "days": t_n,
         "securities": n,
         "priced_stock_days": int(traded.sum()),
         "priced_without_cap": int(no_cap.sum()),
-        "securities_never_with_cap": sids[traded.any(axis=0) & ~np.isfinite(cap).any(axis=0)]
-        .astype(int)
-        .tolist(),
-        "cap_from_carried_count": int(cap_flag.sum()),
+        "securities_never_with_cap": sids[never].astype(int).tolist(),
+        "cap_from_carried_count": 0,
         "returns_flagged_by_data_layer": int((flagged & np.isfinite(ret)).sum()),
         "unclassified_sector": int((sector == len(SECTOR_NAMES) - 1).sum()),
-        "share_counts": share_counts,
-        "stock_days_on_a_count_awaiting_confirmation": waited,
-        "share_counts_not_accepted": share_held.filter(pl.col("sid").is_in(sid_list)),
+        "share_reader": {
+            "points": sh.points,
+            "rows_copied": sh.rows,
+            "rows": len(inputs.share_count),
+        },
+        "priced_stock_days_by_share_basis": basis_days,
+        "caps_refused": over_n,
+        "securities_refused": over_sids,
+        "caps_refused_spans": over_spans,
+        "suspect_price_closes": int(suspect.sum()),
+        "returns_not_formed_suspect_price": by_suspect,
+        "returns_not_formed_low_close": by_low,
+        "distributions_stated_twice": twice_n,
+        "securities_on_another_class_facts": len(borrowed),
     }
     return panel, stats
 

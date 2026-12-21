@@ -72,6 +72,7 @@ class StoredRisk:
     fingerprint: str = ""
     # Set by the last call of :meth:`risk`, for the engine's counters.
     last_filled: int = 0
+    last_filled_sids: tuple[int, ...] = ()
     last_first_day: bool = False
     _source: StoredRiskSource | None = field(default=None, repr=False)
     _lagless: StoredRiskSource | None = field(default=None, repr=False)
@@ -104,6 +105,7 @@ class StoredRisk:
         self.last_first_day = day - self.lag < 0
         out = (self._lagless if self.last_first_day else self._source).risk(day)
         self.last_filled = len(store.filled) - before
+        self.last_filled_sids = tuple(int(row[1]) for row in store.filled[before:])
         del store.filled[:]  # counted; the list would otherwise grow for the whole run
         return out
 

@@ -220,6 +220,7 @@ def step(ledger: Ledger, ref: ReferenceLedger, today: date, op) -> None:
     return None
 
 
+@pytest.mark.slow
 @settings(max_examples=1500, deadline=None)
 @given(ops)
 def test_ledger_matches_per_share_reference(sequence):

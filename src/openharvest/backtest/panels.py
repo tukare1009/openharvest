@@ -155,6 +155,7 @@ def save(folder: Path, panel: MarketPanel, index: TableIndex, risk: RiskSource) 
             "rebuild_days": sorted(index.rebuild_days),
             "risk": risk_meta,
             "reports": panel.reports,
+            "suspect_days": {str(d): list(c) for d, c in sorted(panel.suspect_days.items())},
             "files": {p.name: _sha256(p) for p in sorted(temp.iterdir())},
         }
         meta["check"] = _self_hash(meta)
@@ -238,6 +239,7 @@ def load(folder: Path, *, mmap: bool = True) -> Sources:
         steps=resolved.steps,
         no_trade=resolved.no_trade,
         reports=meta["reports"],
+        suspect_days={int(d): tuple(c) for d, c in meta.get("suspect_days", {}).items()},
     )
     index = TableIndex(
         name=meta["index_name"],

@@ -56,6 +56,8 @@ def _spec(args: argparse.Namespace) -> RunSpec:
 
 def _report(manifest: dict[str, Any]) -> None:
     s = manifest["summary"]
+    if manifest.get("evidence_caveat"):
+        print(f"NOT A RESULT. {manifest['evidence_caveat']}.")
     print(f"run {manifest['run_id']}: {s['first_day']} to {s['last_day']}, {s['days']} days")
     print(
         f"  value ${s['value']:,.0f}; less tax owed on what is realized "

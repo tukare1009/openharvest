@@ -350,19 +350,17 @@ REPORTS = "reports"
 
 
 def write_reports(layout: Layout, folder: Path, stats: dict[str, object] | None) -> dict[str, str]:
-    """Lists for the data stream under ``<data root>/risk/reports/``: the
-    stock-day returns the model left out, and the share counts not taken as filed."""
+    """For the data stream, under ``<data root>/risk/reports/``: the stock-day
+    returns the model left out, each with its value and reason. (Share counts
+    not taken as filed are the data layer's own now: the flags of
+    ``share_count``.)"""
     out = layout.root / "risk" / REPORTS
     out.mkdir(parents=True, exist_ok=True)
     held = RiskStore(folder).side("held_returns")
     write_parquet(out / "excluded_returns.parquet", held)
     held.write_csv(out / "excluded_returns.csv")
-    written = {"excluded_returns": str(out / "excluded_returns.csv")}
-    counts = None if stats is None else stats.get("share_counts_not_accepted")
-    if isinstance(counts, pl.DataFrame):
-        counts.sort(["sid", "available"]).write_csv(out / "share_counts_not_accepted.csv")
-        written["share_counts_not_accepted"] = str(out / "share_counts_not_accepted.csv")
-    return written
+    (out / "share_counts_not_accepted.csv").unlink(missing_ok=True)  # from the old guard
+    return {"excluded_returns": str(out / "excluded_returns.csv")}
 
 
 def real_panel(layout: Layout, start: date, end: date | None = None) -> Panel:

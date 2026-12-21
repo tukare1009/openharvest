@@ -294,6 +294,111 @@ def backup_identity(master: Path, dest: Path) -> tuple[int, list[str]]:
     return copied, problems
 
 
+# Decisions made by hand or read from filings one at a time, and the cache of
+# cover-page share counts: small, and slow or impossible to make again. Paths
+# under the data root; a folder means every file in it.
+CURATED_PATHS = (
+    "curated",
+    "master/cancelled_shares.json",
+    "master/continued_listings.json",
+    "sec/cache/cover_counts.parquet",
+)
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _not_whole(path: Path) -> str | None:
+    """Why a curated file must not replace its backup copy, or None.
+
+    These files are edited, so a smaller one can be right; an empty one, a
+    JSON file that does not parse or a parquet file without its closing
+    marker cannot be.
+    """
+    size = path.stat().st_size
+    if size == 0:
+        return "empty"
+    if path.suffix == ".json":
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return "truncated or not JSON"
+    if path.suffix == ".parquet":
+        with open(path, "rb") as handle:
+            head = handle.read(4)
+            handle.seek(max(size - 4, 0))
+            if size < 12 or head != b"PAR1" or handle.read(4) != b"PAR1":
+                return "truncated or not parquet"
+    return None
+
+
+def backup_curated(data_root: Path, dest_root: Path) -> tuple[int, list[str]]:
+    """Copy ``CURATED_PATHS`` from the data root to ``dest_root``, verified by hash.
+
+    A file whose copy has the same SHA-256 is left alone. One that differs is
+    written beside the copy, read back and its hash compared with the
+    original's; only then does it take the copy's place, and the copy it
+    replaces is kept as ``<name>.prev`` (these files are edited, so unlike the
+    id registry a change is normal; one earlier version is kept in case the
+    change was damage). The copy stays as it is, and the problem is reported,
+    when the original is gone, is empty or cut short (:func:`_not_whole`), is
+    under half the copy's size, or cannot be copied whole.
+    Returns the number of files copied and the problems.
+    """
+    copied, problems = 0, []
+    for entry in CURATED_PATHS:
+        source = data_root / entry
+        files = sorted(p for p in source.rglob("*") if p.is_file()) if source.is_dir() else [source]
+        have = {p.relative_to(data_root).as_posix() for p in files if p.is_file()}
+        kept = dest_root / entry
+        copies = sorted(p for p in kept.rglob("*") if p.is_file()) if kept.is_dir() else [kept]
+        for copy in copies:
+            name = copy.relative_to(dest_root).as_posix()
+            if copy.is_file() and not name.endswith((".prev", ".new")) and name not in have:
+                problems.append(f"missing: {name} (the backup copy is kept)")
+        for path in files:
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            name = path.relative_to(data_root).as_posix()
+            target = dest_root / name
+            digest = _file_sha256(path)
+            had = target.exists()
+            if had and _file_sha256(target) == digest:
+                continue
+            why = _not_whole(path)
+            if why is None and had and path.stat().st_size * 2 < target.stat().st_size:
+                why = "under half the size of its copy"
+            if why is not None:
+                kept_note = " (the backup copy is kept)" if had else " (not copied)"
+                problems.append(f"not whole: {name} is {why}{kept_note}")
+                continue
+            fresh = target.with_name(target.name + ".new")
+            try:
+                with atomic_open(fresh) as handle, open(path, "rb") as body:
+                    shutil.copyfileobj(body, handle)
+                arrived = _file_sha256(fresh) == digest
+            except OSError as err:
+                arrived = False
+                why = type(err).__name__
+            if not arrived:
+                fresh.unlink(missing_ok=True)
+                problems.append(
+                    f"changed: {name} could not be copied whole"
+                    f"{f' ({why})' if why else ''}; the backup copy is as it was"
+                )
+                continue
+            if had:
+                target.replace(target.with_name(target.name + ".prev"))
+            fresh.replace(target)
+            copied += 1
+    return copied, problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Snapshot today's public market files.")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
@@ -309,7 +414,8 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         metavar="DEST",
         help="copy the collection to DEST and verify it; the id registry and company "
-        "links in the sibling master folder go to DEST's sibling master folder",
+        "links in the sibling master folder go to DEST's sibling master folder, and the "
+        "curated decisions and cover-page counts beside them, verified by hash",
     )
     args = parser.parse_args(argv)
     if args.verify:
@@ -325,7 +431,9 @@ def main(argv: list[str] | None = None) -> int:
         more, id_problems = backup_identity(
             args.root.parent / "master", args.backup.parent / "master"
         )
-        copied, problems = copied + more, problems + id_problems
+        extra, curated_problems = backup_curated(args.root.parent, args.backup.parent)
+        copied = copied + more + extra
+        problems = problems + id_problems + curated_problems
         print(f"copied {copied} files to {args.backup}")
         print("\n".join(problems) if problems else "the copy matches the manifest")
         return 1 if problems else 0

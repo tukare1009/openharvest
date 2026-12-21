@@ -93,7 +93,7 @@ style exposures) and its factor return is exactly zero.
 | `growth` | trailing-year revenue over its value 252 trading days earlier, minus 1 | `Revenue` |
 | `profitability` | trailing-year operating income (net income when there is none) over total assets | `OperatingIncome`, `NetIncome`, `Assets` |
 | `dividend_yield` | ordinary cash dividends with ex-dates in the last 252 trading days over price | `corporate_action` |
-| `liquidity` | log of mean daily volume over shares outstanding, 63 days, at least 42 present | `price_daily.volume`, `SharesOutstanding` |
+| `liquidity` | log of mean daily volume over the security's own shares, 63 days, at least 42 present | `price_daily.volume`, `share_count` |
 
 These are single plain descriptors chosen from the public accounting concepts
 the data stream extracts. They are in the spirit of the style families in the
@@ -102,8 +102,10 @@ definitions.
 
 Point-in-time details:
 
-- *Market cap* is the close times shares outstanding; the share count is
-  described under "Share counts" below.
+- *Market cap* is two numbers, described under "Share counts" below: the
+  security's (its close times its own class's shares), used for weights, and
+  the company's (every priced class at its own price), used for `size` and as
+  the denominator of `book_to_price` and `earnings_yield`.
 - *Balance values* are the latest period known on the day, in its latest
   version available on the day. A restatement takes effect on its own
   `available` date and not before. A value whose period ended more than 460
@@ -116,9 +118,44 @@ Point-in-time details:
   asks `fundamentals.as_of` one day at a time (`tests/test_risk_realdata.py`).
 - Only facts in USD (and share counts in shares) are used. A company that
   reports in another currency has missing fundamentals.
-- Returns are `(close * split ratio + cash paid) / previous close - 1` on
-  consecutive priced days. A day with no price has no return, and neither has
-  the next one.
+- Returns are what the holder of one share at the previous close has a day
+  later, on consecutive priced days:
+  `split ratio * (close + cash paid) / previous close - 1`. Cash on a
+  split's ex-date is per share as it trades that day, after the split, which
+  is how the data layer states it and how the backtester books it. A day
+  with no price has no return, and neither has the next one.
+- **The panel's returns are the backtester's.** The two read the same rows
+  through different code, so the validation run compares every return the
+  panel forms with `backtest.market`'s total return: 1,770,429 stock-days on
+  the stored panel, 3 differ, all three days the data layer flagged
+  `suspect_distribution` (zero in the backtester, which neutralises the day;
+  held out of the model here). Before 2026-12-21 the panel read same-day
+  cash per share before the split and was wrong on four stored days
+  (128226600 2015-04-27 at +366% for -3.5%, 6850500 2011-01-04, 166670000
+  2019-06-03, 128369900 2013-05-01), and valued a price-factor day as a
+  split (30 stock-days, 12 by more than 1%).
+- A close whose `source` ends in `suspect_price` is one the data layer does
+  not stand behind. No return is formed to it or from it, so the day and the
+  next priced day have none; the stock stays covered that day at its last
+  good close. Where a security-day has rows from several sources, a suspect
+  row loses to any other, then the first source in name order is taken
+  (`realdata.one_price_per_day`, tested). No return is formed **from** a
+  close under 0.10 USD either (`MIN_RETURN_CLOSE`): a cent is a tenth of the
+  price there. The return into such a close is kept: the fall is real.
+- A `split` row from `tiingo:adjustment_factor` is the vendor's price factor
+  for value that left as something other than cash. It is in no share count.
+  A factor `f` above 1 adds `1 - 1/f` to the day's return (the holder keeps
+  his share and has what left, at the vendor's valuation); a factor under 1
+  multiplies the shares held, as a split would. Where the vendor also
+  reports the same distribution as cash that day (within 10% of what the
+  factor implies), the cash is not added again: 4 stock-days on the stored
+  panel. Known wrong: 77384000 on 2026-06-29 has a factor of 0.9535 that is
+  a one-for-two reverse split times a distribution. The return that day is
+  right (the factor is the vendor's own), but no split row exists, so the
+  share count in force is the old one against a price twice as high and the
+  market value is about twice too large until the next count is public
+  (2026-06-29 to 2026-07-22). The request to split the row is in
+  `docs/agent/risk.md`.
 - A distribution the price source marked `suspect_distribution` does not
   count in the dividend yield, and the return of that stock-day is held out
   of the model (next section).
@@ -168,52 +205,98 @@ at; the remedy is a refit once the cause is found. The largest one-day move on t
 
 ### Share counts
 
-Market cap needs a share count on the day, on the same basis as the price.
-`realdata.share_events` turns the filed `SharesOutstanding` facts into counts
-on one common basis (all splits undone); the count in force on a day is the
-latest accepted one, times the splits with ex-dates up to that day.
+Share counts are the data layer's. The risk package no longer reads
+`SharesOutstanding` facts or judges a filing: `share_count` is read through
+`data.shares.counts_on`, which decides from what was public on the day which
+filings stand (their flags), on which split basis, and whether an issuer's
+class counts or its company count is used (`docs/data.md`).
 
-- **Which splits a filed count already reflects** is decided from the filing
-  day together with the period end. A split with an ex-date on or before the
-  period end is in the count. A split after the filing day is not. For a
-  split between the two, filers do both: most restate the count for it, some
-  report the count as it stood at the period end. The count is read both
-  ways and the reading closer to the last accepted count is taken; with
-  nothing to compare, it is read as restated. Reading by period end alone
-  doubles the cap of every stock that files across its split, which is what
-  the first version did.
-- **Continuity.** A count more than a factor 1.5 from the last accepted one
-  (`SHARE_JUMP`) is not used until the next filing confirms the new level;
-  the last accepted count is carried meanwhile. A count that is a factor
-  1,000 or 1,000,000 away from the accepted one is a unit error (filed in
-  thousands) and is corrected. A first count has no standing until a second
-  agrees with it: if the second disagrees, the second stands.
-- **Age.** Every share fact is read however old. A count whose period ended
-  more than 550 days ago is still used, and the stock-day is marked
-  `carried_shares`.
-- Counts and the list of filings not accepted as filed go to
-  `data/risk/reports/share_counts_not_accepted.csv`.
+- **One call for the whole panel.** `counts_on` answers for one day and
+  takes about 15 ms; a call a day would be 71 s on the stored panel.
+  `realdata.share_panel` gets the same answers from one call: an issuer's
+  answer changes only when a row becomes public, when a later filing settles
+  a row, when a count passes an age limit, and on a split's ex-date; and the
+  reader only compares dates with the day asked for. So each issuer's rows
+  are copied once per change day, moved in time so that day lands on one
+  common day, and the reader is asked about that day. Measured: 0.13 s on
+  the stored panel (459 stocks, 4,519 days), 0.79 s for the 3,000 issuers
+  with the most filings over 3,780 days, 1.81 s for 8,000. Tests compare it
+  with `counts_on` on every day of invented tables that reach each branch of
+  the reader, and the validation run compares 42 days of the stored panel:
+  19,278 security-days, none differ.
+- **The security's value** is the close times `value_shares`: the count of
+  its own class, or, for an issuer whose classes could not be told apart
+  (`basis = company`, 65,408 of 1,772,890 priced stock-days), the company
+  total at this security's price. It is what the stock weighs in the
+  regression and in every cap-weighted statistic.
+- **The company's value** is the sum over the issuer's priced securities, of
+  any type, of the close times `company_shares` (the security's class plus
+  the classes it carries that have no security of their own). `size` is its
+  log, and book to price and earnings yield divide by it: a small class of a
+  large company is a large company. A class that is not priced is valued at
+  the price of the security that carries it.
+- **Depositary shares** (`basis = ads`) have a count of ordinary shares, not
+  of what is quoted, so no market value is formed: the security is covered
+  by the `no_cap` rule below. None of the 459 stored common stocks is one.
+- **Age.** A count describing a day more than 550 days back is not in force
+  (the data layer's rule). It is not carried: the stock-day has no cap.
+  4,257 priced stock-days of 17 stocks.
+- **Last resort.** A market value above 1e13 USD (the data layer's own
+  bound) is refused, and so is one that is among the day's 50 largest while
+  the security trades under 0.005% of it a day: the median of close times
+  volume over the trailing 63 trading days, that day included, at least 21
+  of them known, on a day with at least 100 market values
+  (`realdata.untraded_giants`; nothing after the day is read). A count a
+  thousand times too large leaves the volume where it was. The stock-day
+  then has no cap. On the stored panel it refuses 484 stock-days of five
+  securities, each wrong-high range in full:
 
-Limits, stated: a true recapitalisation (an issue that doubles the count) is
-used one filing late, about a quarter; if a company's *first* count is the
-unit error, later ones are "corrected" to it; and where the facts attach the
-count of one share class to the price of another, or the all-class total to
-one class, the cap is wrong throughout and nothing here can see it (examples
-and counts in the real-panel table and in `docs/agent/risk.md`). A check of
-caps against fundamentals belongs in the data layer.
+  | security | days | what the count is |
+  |---|---|---|
+  | 76642100 | 2011-05-05 to 2011-11-02, 127 | two filings in thousands confirm each other |
+  | 89772300 | 2011-02-08 to 2011-04-25, 53 | a first count 1,000 times over |
+  | 100521000 | 2010-11-24 to 2011-02-02, 48, and 2022-11-23 to 2023-05-03, 110 | 1,000 times over, twice |
+  | 105147000 | 2009-08-31 to 2009-11-05, 48 | a first count 1,000 times over |
+  | 172868800 | 2019-08-13 to 2019-12-31, 98 | a company count of 9.1e9 shares |
+
+  Margin, measured on all 219,216 stock-days in a day's 50 largest: the
+  lowest turnover of an accepted one is 0.022% (106798301 on 2015-08-07,
+  ranked 19th: a share class priced in the hundreds of thousands), 4.5
+  times the threshold; the next lowest security is at 0.148%, 30 times. The
+  rule it replaces (five times the day's fifth largest) let 235 of these
+  stock-days through and came within 13% of refusing the largest company on
+  2022-11-02. The rule depends on the universe: it needs 100 market values
+  on the day, judges only the 50 largest, and the threshold was set on
+  large United States stocks; 7 securities outside the 50 largest trade
+  less than the threshold and are rightly left alone (the largest is 5.3
+  billion). It is no substitute for the flag: the requests are in
+  `docs/agent/risk.md`.
+
+Limits, stated. Wrong counts the rule cannot see remain in `share_count`
+and so here: counts 1,000 times too **small** (100573100, 501 days from
+2012-03-13), a class count against another class's price (106798300, 439
+days from 2009-11-09), a first count filed before the listing that stands
+until the second filing (170792500, 30 days in 2018), and the 2026 case
+under "Point-in-time details" above (77384000, 17 days). Treasury shares
+that a filer includes in its count are not removed. A security whose first
+count is public before it has a price was never checked against a price by
+the data layer; skipping those rows was measured and not adopted (it
+repairs 170792500 and wrongly drops 94903900's first 28 days and the class
+split of 165204400 for 64). All of this is listed for the data stream in
+`docs/agent/risk.md`.
 
 ### Coverage and the fallback
 
 A stock is **covered** on a day when it has a price or a market cap, and
 every covered stock has exposures and a forecast from the first forecast day
-on. Three kinds, recorded per stock-day in the `coverage` table (rows only
-for the two fallbacks):
+on. Two kinds in use, recorded per stock-day in the `coverage` table (rows
+only for a fallback):
 
 | kind | when | exposures | regression weight |
 |---|---|---|---|
 | normal | a cap from a share count in date | all | yes, if in the estimation universe |
-| `carried_shares` | the count's period ended more than 550 days ago | all, computed with that cap | as normal |
-| `no_cap` | a price but no share count at all | market, sector, and `beta`, `momentum`, `resvol` scored on the scale the capped stocks set; `size` and every fundamental style zero | none |
+| `carried_shares` | not produced since 2026-12-20 (a count past 550 days is no longer carried); the kind stays in the contract | | |
+| `no_cap` | a price but no share count in force, a depositary share, or a market value refused as on the wrong scale | market, sector, and `beta`, `momentum`, `resvol` scored on the scale the capped stocks set; `size` and every fundamental style zero | none |
 
 A `no_cap` stock takes no part in any cross-sectional statistic: means,
 standard deviations, the fill for missing values, the regression and the
@@ -726,30 +809,30 @@ Correlation of estimated with true daily factor returns, their error as a share 
 
 | case | factor | correlation | error / vol | vol forecast/true |
 |---|---|---|---|---|
-| styled | market | 0.988 | 0.156 | n/a |
-| styled | size | 0.821 | 0.689 | 0.987 |
 | styled | beta | 0.962 | 0.275 | n/a |
-| styled | value | 0.876 | 0.549 | 1.023 |
+| styled | market | 0.988 | 0.156 | n/a |
 | styled | quality | 0.740 | 0.862 | 0.989 |
 | styled | sectors (mean) | 0.825 | 0.685 | n/a |
-| regimes | market | 0.983 | 0.190 | n/a |
-| regimes | size | 0.814 | 0.742 | 1.141 |
+| styled | size | 0.821 | 0.689 | 0.987 |
+| styled | value | 0.876 | 0.549 | 1.023 |
 | regimes | beta | 0.945 | 0.334 | n/a |
-| regimes | value | 0.862 | 0.604 | 1.074 |
+| regimes | market | 0.983 | 0.190 | n/a |
 | regimes | quality | 0.740 | 0.891 | 1.091 |
 | regimes | sectors (mean) | 0.814 | 0.714 | n/a |
-| serial | market | 0.982 | 0.194 | n/a |
-| serial | size | 0.799 | 0.747 | 1.109 |
+| regimes | size | 0.814 | 0.742 | 1.141 |
+| regimes | value | 0.862 | 0.604 | 1.074 |
 | serial | beta | 0.949 | 0.318 | n/a |
-| serial | value | 0.847 | 0.631 | 1.106 |
+| serial | market | 0.982 | 0.194 | n/a |
 | serial | quality | 0.734 | 0.947 | 1.165 |
 | serial | sectors (mean) | 0.799 | 0.753 | n/a |
-| churn | market | 0.980 | 0.206 | n/a |
-| churn | size | 0.788 | 0.789 | 0.961 |
+| serial | size | 0.799 | 0.747 | 1.109 |
+| serial | value | 0.847 | 0.631 | 1.106 |
 | churn | beta | 0.945 | 0.327 | n/a |
-| churn | value | 0.816 | 0.686 | 0.987 |
+| churn | market | 0.980 | 0.206 | n/a |
 | churn | quality | 0.715 | 1.000 | 1.011 |
 | churn | sectors (mean) | 0.780 | 0.803 | n/a |
+| churn | size | 0.788 | 0.789 | 0.961 |
+| churn | value | 0.816 | 0.686 | 0.987 |
 
 #### As the numbers of stocks and days vary
 
@@ -787,105 +870,126 @@ Styled market. Mean forecast over true volatility on forecast days in the last t
 
 #### Real panel: a pipeline check, not a result
 
-The stored price tables hold 190 common stocks over 4519 trading days from 2009-01-02. That is far too few for a model with 24 factors, so nothing here is a finding about accuracy, and the part of the M4 gate that asks for real-data accuracy is not met. What this shows: the commands run end to end on the real tables, everything written passes its contract, bad inputs are screened and counted, and the forecast history is plausible on every day.
+Run of 2026-12-21 (the real tables can be checked again without the synthetic runs above). The stored price tables hold 459 common stocks over 4519 trading days from 2009-01-02. That is far too few for a model with 24 factors, so nothing here is a finding about accuracy, and the part of the M4 gate that asks for real-data accuracy is not met. What this shows: the commands run end to end on the real tables, everything written passes its contract, bad inputs are screened and counted, and the forecast history is plausible on every day.
 
 | check | result |
 |---|---|
-| full fit, tables and state written | 10.8 s |
-| forecast volatility of the cap-weighted covered portfolio, every stored day | 4252 days: minimum 0.075, median 0.154, maximum 0.502 on 2020-04-06; largest one-day change x1.38 on 2018-02-05. The fit fails if any day is outside 0.03 to 1.00 or moves by more than x1.75 in a day |
-| returns before the screen | 138 beyond 50% in either direction, 29 above +100%, largest +119850% |
-| returns held out (no corporate action explains them, or flagged by the data layer) and clipped | 87 held, 2,283 clipped, of 746,743; 26 of the held were flagged by the data layer; largest return kept +100% (before clipping) |
-| covered stock-days on forecast days, and how many have a forecast | 705,706 priced, 705,706 with a forecast |
-| of those, covered by a fallback rule | 77,796 (11.0%): 51,137 with no market cap, 26,659 on a share count carried past its normal age |
-| share-count filings | 10,255 read; 16 unit errors corrected, 28 waited for confirmation (23 confirmed by the next filing), 4 replaced an unconfirmed first count, 10 filed between a split and its period end |
-| stock-days on an older count while a new level waited | 1,835 |
-| stock-days with a cap more than 1.8, 5 and 100 times from the stock's own median level | 22,922, 2,714 and 99 of 666,056 |
-| one-day update path (five days added to a fit cut short) | 0.3 s including building its panel; 252 earlier days compared with the state; worst relative difference from the full fit 3.6e-12 |
+| full fit, tables and state written | 18.1 s |
+| forecast volatility of the cap-weighted covered portfolio, every stored day | 4253 days: minimum 0.071, median 0.150, maximum 0.536 on 2020-04-09; largest one-day change x1.38 on 2018-02-05. The fit fails if any day is outside 0.03 to 1.00 or moves by more than x1.75 in a day |
+| returns before the screen | 107 beyond 50% in either direction, 16 above +100%, largest +458% |
+| every return the panel formed against the backtester's reading of the same rows (`backtest.market`) | 1,770,429 stock-days compared, 3 differ: 3 on days the data layer flagged (zero in the backtester, held out here), 0 otherwise |
+| returns held out (no corporate action explains them, or flagged by the data layer) and clipped | 45 held, 4,524 clipped, of 1,770,429; 3 of the held were flagged by the data layer; largest return kept +100% (before clipping) |
+| covered stock-days on forecast days, and how many have a forecast | 1,678,017 priced, 1,678,017 with a forecast |
+| of those, covered by a fallback rule | 63,939 (3.8%): 63,939 with no market cap (a count older than 550 days is not carried: the data layer drops it) |
+| share counts: the panel against `data.shares.counts_on` | 19,278 security-days on 42 days compared, 0 differ; the whole panel in 0.15 s against 72 s for one call a day |
+| priced stock-days by the basis of the count in force | 1,571,505 on the security's own class, 65,408 on a company count, 0 depositary (no market value), 135,977 with no count in date |
+| market values refused as on the wrong scale (among the day's 50 largest and trading under 0.005% of it a day) | 484 stock-days of 5 securities |
+| returns not formed: to or from a `suspect_price` close; from a close under 0.10 USD | 10 and 1,979 |
+| distributions the vendor states twice (price factor and cash), counted once | 4 |
+| stock-days with a cap more than 1.8, 5 and 100 times from the stock's own median level | 58,244, 9,598 and 1,289 of 1,636,429 |
+| one-day update path (five days added to a fit cut short) | 0.6 s including building its panel; 252 earlier days compared with the state; worst relative difference from the full fit 1.1e-11 |
 | update refused: five securities appear with full history | StateMismatch: new history: 5 securities the state has no data for have data on or before 2026-12-11 (first: security 180000 from 2025-12-11): refit |
-| update refused: returns of one past day revised | StateMismatch: history revised: 158 returns on or before 2026-12-11 differ from the ones the state was fitted on (first: security 180000 on 2026-11-12): refit |
+| update refused: returns of one past day revised | StateMismatch: history revised: 397 returns on or before 2026-12-11 differ from the ones the state was fitted on (first: security 180000 on 2026-11-12): refit |
 | update refused: panel starts after the state's last day | StateMismatch: calendar gap: the panel does not contain the state's last day 2026-12-11, so trading days between it and the panel's first day cannot be ruled out: refit |
 | panel rebuilt from only what existed on 2014-12-26, 2020-12-18, 2026-12-11 | 0 cells differ from the full panel up to that day |
-| days with a stored forecast | 4252 |
-| last forecast | 2026-12-18: 160 stocks, 18 of them by a fallback rule |
-| rows validated, `fundamental` | exposure 9,705,727, factor_return 105,048, factor_cov 2,449,152, specific_risk 705,706 |
-| rows validated, `pca` | exposure 693,820, factor_return 0, factor_cov 20,825, specific_risk 138,764 |
-| rows validated, `ledoit_wolf` | exposure 23,117,765, factor_return 0, factor_cov 23,101,670, specific_risk 138,764 |
-| `pca` stored on last trading day of each week | 833 days, 0 skipped, 789 variances floored, 144 short-history fallbacks |
-| `ledoit_wolf` stored on last trading day of each week | 833 days, 0 skipped, 46 variances floored, 887 short-history fallbacks |
-| days not estimated (too few stocks) | 142 |
-| forecast days whose long-run factor covariance needed repair before any noise was taken out | 169 of 4252 |
+| days with a stored forecast | 4253 |
+| last forecast | 2026-12-18: 401 stocks, 2 of them by a fallback rule |
+| rows validated, `fundamental` | exposure 23,041,493, factor_return 105,072, factor_cov 2,449,728, specific_risk 1,678,017 |
+| rows validated, `pca` | exposure 1,651,520, factor_return 0, factor_cov 20,825, specific_risk 330,304 |
+| rows validated, `ledoit_wolf` | exposure 83,566,912, factor_return 0, factor_cov 53,319,497, specific_risk 330,304 |
+| `pca` stored on last trading day of each week | 833 days, 0 skipped, 130 variances floored, 438 short-history fallbacks |
+| `ledoit_wolf` stored on last trading day of each week | 833 days, 0 skipped, 4 variances floored, 2671 short-history fallbacks |
+| days not estimated (too few stocks) | 141 |
+| forecast days whose long-run factor covariance needed repair before any noise was taken out | 179 of 4253 |
 
 Through time: the forecast volatility of the cap-weighted covered portfolio (annualized), stock-days covered, the share covered by a fallback rule, the average number of stocks with weight in the day's regression, and returns held out and clipped.
 
 | year | days | vol min | vol median | vol max | covered stock-days | no cap | carried count | regression names | held | clipped |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 2009 | 252 | n/a | n/a | n/a | 38,911 | 74.6% | 0.0% | 38 | 2 | 73 |
-| 2010 | 252 | 0.121 | 0.161 | 0.200 | 39,190 | 24.1% | 0.0% | 117 | 0 | 44 |
-| 2011 | 252 | 0.119 | 0.136 | 0.271 | 39,510 | 9.0% | 0.9% | 141 | 1 | 54 |
-| 2012 | 250 | 0.132 | 0.172 | 0.244 | 40,093 | 8.6% | 2.5% | 143 | 3 | 113 |
-| 2013 | 252 | 0.103 | 0.118 | 0.139 | 41,188 | 8.2% | 4.0% | 146 | 2 | 109 |
-| 2014 | 252 | 0.088 | 0.109 | 0.143 | 42,077 | 7.4% | 4.2% | 151 | 5 | 86 |
-| 2015 | 252 | 0.103 | 0.143 | 0.202 | 42,443 | 6.8% | 3.9% | 153 | 5 | 129 |
-| 2016 | 252 | 0.107 | 0.144 | 0.216 | 42,989 | 7.2% | 3.6% | 155 | 4 | 146 |
-| 2017 | 251 | 0.075 | 0.082 | 0.120 | 42,647 | 7.0% | 4.5% | 153 | 4 | 133 |
-| 2018 | 251 | 0.075 | 0.139 | 0.218 | 42,874 | 6.2% | 4.1% | 153 | 1 | 117 |
-| 2019 | 252 | 0.115 | 0.152 | 0.224 | 43,358 | 5.3% | 4.1% | 154 | 3 | 190 |
-| 2020 | 253 | 0.110 | 0.275 | 0.502 | 43,220 | 5.5% | 4.4% | 150 | 9 | 170 |
-| 2021 | 252 | 0.119 | 0.145 | 0.224 | 43,106 | 5.7% | 4.7% | 152 | 10 | 151 |
-| 2022 | 251 | 0.145 | 0.234 | 0.270 | 42,806 | 5.0% | 4.6% | 151 | 8 | 204 |
-| 2023 | 250 | 0.144 | 0.173 | 0.235 | 41,952 | 4.8% | 4.2% | 149 | 17 | 270 |
-| 2024 | 252 | 0.131 | 0.146 | 0.181 | 41,325 | 4.9% | 4.4% | 147 | 12 | 189 |
-| 2025 | 250 | 0.156 | 0.189 | 0.297 | 40,381 | 5.0% | 4.4% | 146 | 1 | 65 |
-| 2026 | 243 | 0.147 | 0.182 | 0.202 | 38,872 | 5.4% | 5.1% | 144 | 0 | 40 |
+| 2009 | 252 | n/a | n/a | n/a | 89,848 | 78.4% | 0.0% | 74 | 1 | 182 |
+| 2010 | 252 | 0.113 | 0.160 | 0.198 | 91,131 | 33.6% | 0.0% | 238 | 1 | 149 |
+| 2011 | 252 | 0.121 | 0.138 | 0.281 | 92,926 | 12.2% | 0.0% | 319 | 1 | 139 |
+| 2012 | 250 | 0.133 | 0.168 | 0.243 | 94,064 | 3.5% | 0.0% | 348 | 1 | 232 |
+| 2013 | 252 | 0.107 | 0.119 | 0.141 | 96,087 | 2.9% | 0.0% | 355 | 1 | 179 |
+| 2014 | 252 | 0.091 | 0.113 | 0.146 | 97,100 | 2.1% | 0.0% | 362 | 1 | 193 |
+| 2015 | 252 | 0.104 | 0.145 | 0.204 | 97,595 | 1.5% | 0.0% | 364 | 1 | 215 |
+| 2016 | 252 | 0.105 | 0.145 | 0.229 | 98,908 | 1.8% | 0.0% | 368 | 4 | 257 |
+| 2017 | 251 | 0.071 | 0.080 | 0.115 | 98,588 | 2.6% | 0.0% | 364 | 0 | 254 |
+| 2018 | 251 | 0.073 | 0.133 | 0.213 | 99,610 | 2.1% | 0.0% | 367 | 3 | 281 |
+| 2019 | 252 | 0.112 | 0.149 | 0.218 | 101,350 | 1.4% | 0.0% | 369 | 5 | 436 |
+| 2020 | 253 | 0.107 | 0.282 | 0.536 | 101,997 | 1.7% | 0.0% | 370 | 9 | 276 |
+| 2021 | 252 | 0.122 | 0.146 | 0.220 | 103,376 | 2.1% | 0.0% | 381 | 4 | 241 |
+| 2022 | 251 | 0.144 | 0.230 | 0.264 | 104,186 | 1.1% | 0.0% | 386 | 4 | 298 |
+| 2023 | 250 | 0.137 | 0.164 | 0.221 | 103,135 | 0.6% | 0.0% | 385 | 6 | 404 |
+| 2024 | 252 | 0.121 | 0.139 | 0.162 | 103,295 | 0.4% | 0.0% | 385 | 1 | 384 |
+| 2025 | 250 | 0.149 | 0.173 | 0.287 | 101,765 | 0.2% | 0.0% | 384 | 0 | 270 |
+| 2026 | 243 | 0.139 | 0.170 | 0.188 | 97,929 | 0.4% | 0.0% | 380 | 2 | 134 |
 
 Stocks with a cap more than five times from their own median level on some day (each is discussed under "Share counts"):
 
 | sid | stock-days | from | to | largest factor |
 |---|---|---|---|---|
-| 527200 | 74 | 2011-01-20 | 2011-05-05 | 5.7 |
+| 527200 | 25 | 2011-01-20 | 2011-02-24 | 5.7 |
 | 3123500 | 123 | 2013-09-23 | 2014-03-19 | 6.2 |
-| 81033200 | 160 | 2026-05-04 | 2026-12-18 | 19.4 |
-| 89512600 | 1416 | 2021-05-03 | 2026-12-18 | 42.8 |
-| 106798300 | 75 | 2009-11-09 | 2010-02-26 | 56.1 |
-| 128226600 | 325 | 2016-02-26 | 2017-08-02 | 5.5 |
-| 156789200 | 256 | 2022-11-08 | 2023-11-14 | 6.4 |
-| 161892100 | 69 | 2014-12-30 | 2015-04-09 | 7,652,006.2 |
-| 166670000 | 186 | 2017-11-06 | 2018-08-02 | 5.2 |
+| 71973900 | 148 | 2023-10-25 | 2024-08-02 | 1,378.3 |
+| 81033200 | 191 | 2026-03-19 | 2026-12-18 | 19.4 |
+| 82787600 | 1899 | 2016-01-29 | 2026-12-18 | 16.7 |
+| 87940700 | 502 | 2011-08-09 | 2013-08-07 | 13.1 |
+| 88612800 | 2920 | 2011-09-12 | 2026-12-18 | 222.8 |
+| 88615800 | 75 | 2023-06-14 | 2023-09-29 | 10.4 |
+| 93133600 | 84 | 2020-06-04 | 2021-04-12 | 8.1 |
+| 100498000 | 790 | 2023-10-26 | 2026-12-18 | 5.1 |
+| 100573100 | 501 | 2012-03-13 | 2014-03-11 | 572.6 |
+| 106798300 | 439 | 2009-11-09 | 2011-08-05 | 1,382.9 |
+| 128226600 | 266 | 2016-02-26 | 2020-03-30 | 5.3 |
+| 141813500 | 21 | 2018-07-10 | 2018-08-07 | 7.0 |
+| 151267300 | 62 | 2016-05-06 | 2016-08-03 | 12.5 |
+| 151581600 | 683 | 2017-06-09 | 2020-02-26 | 17.4 |
+| 158552100 | 127 | 2019-06-10 | 2019-12-06 | 7.8 |
+| 163972300 | 96 | 2026-08-05 | 2026-12-18 | 5.3 |
+| 165204401 | 20 | 2014-03-27 | 2014-04-24 | 5.9 |
+| 167978800 | 61 | 2021-05-14 | 2021-08-10 | 10.1 |
+| 169043700 | 80 | 2018-05-09 | 2018-08-30 | 36.1 |
 | 170792500 | 30 | 2018-10-01 | 2018-11-09 | 18,419.0 |
+| 178332800 | 139 | 2021-08-19 | 2022-03-08 | 30.7 |
+| 180538700 | 65 | 2020-08-17 | 2020-11-16 | 28.9 |
+| 183724000 | 249 | 2021-08-11 | 2022-08-05 | 551.1 |
+| 183941200 | 2 | 2023-05-30 | 2023-05-31 | 5.3 |
 
 Coverage by year: stocks with a market cap, and the share of their stock-days on which each raw descriptor is missing (then filled as described under "Standardizing and missing values").
 
 | year | stocks | book_to_price | earnings_yield | leverage | growth | profitability | dividend_yield | liquidity |
 |---|---|---|---|---|---|---|---|---|
-| 2009 | 106 | 0.00 | 0.93 | 0.00 | 1.00 | 0.93 | 0.99 | 0.43 |
-| 2010 | 140 | 0.00 | 0.25 | 0.00 | 0.98 | 0.24 | 0.00 | 0.05 |
-| 2011 | 145 | 0.00 | 0.06 | 0.00 | 0.43 | 0.06 | 0.00 | 0.01 |
-| 2012 | 149 | 0.00 | 0.01 | 0.00 | 0.15 | 0.01 | 0.01 | 0.00 |
-| 2013 | 154 | 0.00 | 0.02 | 0.00 | 0.10 | 0.02 | 0.01 | 0.01 |
-| 2014 | 156 | 0.00 | 0.01 | 0.00 | 0.10 | 0.01 | 0.01 | 0.00 |
-| 2015 | 160 | 0.00 | 0.02 | 0.00 | 0.10 | 0.02 | 0.01 | 0.00 |
-| 2016 | 159 | 0.00 | 0.01 | 0.00 | 0.09 | 0.01 | 0.01 | 0.00 |
-| 2017 | 160 | 0.01 | 0.01 | 0.01 | 0.08 | 0.01 | 0.00 | 0.00 |
-| 2018 | 164 | 0.00 | 0.01 | 0.00 | 0.09 | 0.01 | 0.01 | 0.01 |
-| 2019 | 164 | 0.00 | 0.01 | 0.00 | 0.10 | 0.01 | 0.01 | 0.00 |
-| 2020 | 164 | 0.01 | 0.01 | 0.01 | 0.06 | 0.01 | 0.00 | 0.00 |
-| 2021 | 165 | 0.01 | 0.01 | 0.01 | 0.06 | 0.01 | 0.01 | 0.00 |
-| 2022 | 164 | 0.01 | 0.02 | 0.01 | 0.08 | 0.02 | 0.01 | 0.00 |
-| 2023 | 161 | 0.00 | 0.01 | 0.00 | 0.07 | 0.01 | 0.00 | 0.00 |
-| 2024 | 157 | 0.00 | 0.00 | 0.00 | 0.06 | 0.00 | 0.00 | 0.00 |
-| 2025 | 154 | 0.00 | 0.00 | 0.00 | 0.05 | 0.00 | 0.00 | 0.00 |
-| 2026 | 154 | 0.01 | 0.01 | 0.01 | 0.05 | 0.01 | 0.01 | 0.01 |
+| 2009 | 208 | 0.01 | 0.94 | 0.01 | 1.00 | 0.94 | 0.99 | 0.43 |
+| 2010 | 296 | 0.02 | 0.28 | 0.02 | 0.99 | 0.28 | 0.00 | 0.06 |
+| 2011 | 355 | 0.02 | 0.13 | 0.02 | 0.51 | 0.13 | 0.01 | 0.03 |
+| 2012 | 370 | 0.02 | 0.04 | 0.02 | 0.28 | 0.04 | 0.01 | 0.01 |
+| 2013 | 375 | 0.02 | 0.02 | 0.02 | 0.14 | 0.02 | 0.01 | 0.00 |
+| 2014 | 380 | 0.02 | 0.02 | 0.02 | 0.10 | 0.02 | 0.01 | 0.00 |
+| 2015 | 387 | 0.02 | 0.02 | 0.02 | 0.11 | 0.02 | 0.01 | 0.00 |
+| 2016 | 391 | 0.02 | 0.01 | 0.02 | 0.11 | 0.01 | 0.01 | 0.00 |
+| 2017 | 390 | 0.02 | 0.02 | 0.02 | 0.10 | 0.02 | 0.01 | 0.00 |
+| 2018 | 398 | 0.02 | 0.02 | 0.02 | 0.11 | 0.02 | 0.01 | 0.01 |
+| 2019 | 401 | 0.02 | 0.02 | 0.02 | 0.11 | 0.02 | 0.01 | 0.00 |
+| 2020 | 403 | 0.02 | 0.02 | 0.02 | 0.07 | 0.02 | 0.01 | 0.00 |
+| 2021 | 412 | 0.02 | 0.02 | 0.02 | 0.07 | 0.02 | 0.02 | 0.01 |
+| 2022 | 415 | 0.01 | 0.02 | 0.01 | 0.08 | 0.02 | 0.01 | 0.00 |
+| 2023 | 413 | 0.01 | 0.01 | 0.02 | 0.06 | 0.01 | 0.00 | 0.00 |
+| 2024 | 412 | 0.02 | 0.01 | 0.02 | 0.05 | 0.01 | 0.00 | 0.00 |
+| 2025 | 410 | 0.01 | 0.01 | 0.01 | 0.05 | 0.01 | 0.00 | 0.00 |
+| 2026 | 406 | 0.01 | 0.01 | 0.01 | 0.04 | 0.01 | 0.00 | 0.00 |
 <!-- validation:end -->
 
 ### Reading the tables
 
-Written by hand after the run of 2026-12-19; the tables above are the
-record. Each statement says which numbers it rests on.
+Written by hand after the synthetic run of 2026-12-19 and the real-panel
+run of 2026-12-20; the tables above are the record. Each statement says
+which numbers it rests on.
 
 - **The M4 gate is not passed.** It asks for accuracy on real stocks. The
-  real panel has 190 stocks, and no bias statistic or tracking-error
-  comparison on it would mean anything, so none is reported. What follows
-  is the synthetic half only.
+  real panel has 459 stocks, every one of which survived to be picked in
+  2026, and no bias statistic or tracking-error comparison on it would mean
+  anything, so none is reported. What follows is the synthetic half only.
 - **Forecast volatility against the truth, fundamental model.** Across the
   five cases and five families the mean forecast is between 10% under and 6%
   over the true one-day volatility, except with serially correlated factor
@@ -934,32 +1038,57 @@ record. Each statement says which numbers it rests on.
   independent review found its bounds hold on 5 of 12 other seeds at that
   small size.
 
-**Real panel, before and after the guards** (190 stocks; a pipeline check).
+**Real panel, before and after the corrected data layer** (459 common
+stocks, 4,519 days from 2009-01-02; a pipeline check on survivor-biased
+names, not a result). "Before" is the code of 2026-12-19 with its own share
+guard, run on the same store on 2026-12-20; "now" is the table above (run
+of 2026-12-21).
 
 | | before | now |
 |---|---|---|
-| forecast volatility of the cap-weighted portfolio | 255% a month after one bad print; median 16% | 7.5% to 50.2% over 4,252 days, median 15.4%; largest one-day change x1.38 |
-| largest return used | +119,850% | +100%, then clipped; 87 held out, 2,283 clipped of 746,743 |
-| stock-days with a cap more than 5 and 100 times from the stock's own median | 3,130 and 421 | 2,714 and 99 |
-| priced stock-days on forecast days without a forecast | about 10% | 0 of 705,706; 11.0% by a fallback rule |
-| long-run covariance repaired | 4,374 of 4,519 days | 169 of 4,252 forecast days |
-| update after history changed | silently different from a full fit | refused with the cause, three reproductions in the table |
+| forecast volatility of the cap-weighted portfolio, 4,253 days | 9.4% to 64.1% (2020-03-26), median 16.9%; largest one-day change x1.56 | 7.1% to 53.6% (2020-04-09), median 15.0%; largest one-day change x1.38 |
+| returns before the screen | 184 beyond 50%, 35 above +100%, largest +8,362% | 107 beyond 50%, 16 above +100%, largest +458% |
+| returns held out, clipped | 77 held, 4,957 clipped of 1,772,418 | 45 held, 4,524 clipped of 1,770,429; largest kept +100% before clipping |
+| returns not formed | none | 10 to or from a `suspect_price` close, 1,979 from a close under 0.10 USD |
+| returns against the backtester's | not compared | 3 of 1,770,429 differ, all flagged days |
+| covered stock-days on a fallback rule | 214,667 of 1,678,017 (12.8%): 156,882 no cap, 57,785 on a carried count | 63,939 (3.8%), all no cap |
+| common stocks never with a cap | 32 | 0 |
+| stocks on a fallback rule in the last forecast | 46 of 401 | 2 of 401 |
+| stock-days with a cap more than 5 and 100 times from the stock's own median | 11,800 and 2,187 of 1,543,315 | 9,598 and 1,289 of 1,636,429 |
+| long-run covariance repaired | 265 of 4,253 forecast days | 179 |
+| update against full fit, worst relative difference | 6.1e-12 | 1.1e-11 |
+| panel rebuilt from what existed on three earlier days | 0 cells differ | 0 cells differ, company value included |
+| full fit, tables written; update of five days | 14.7 s; 0.53 s | 18.1 s; 0.6 s (13.9 s and 0.5 s the day before; the panel build is 1.3 s slower for the turnover medians, the rest was not traced: to verify) |
 
-What is left above five times, by stock (table above): three are real
-changes of capital used one filing late or real new levels (527200 in 2011,
-3123500 in 2013, 89512600 after 2021, whose new count is correct and whose
-median is the old level); 81033200 is a real merger; 161892100 and 170792500
-are first counts filed before the listing (a few thousand shares) that
-stand until the second filing, 69 and 30 days; 106798300 has the count of
-one share class against the price of another; 128226600, 156789200 and
-166670000 are between 5 and 6.4 times and were not traced further. The
-metric itself counts a stock that truly grew or shrank fivefold, so it will
-not reach zero.
+- **The 77 held returns.** 32 are gone, every one because the close before
+  it was under 0.10 USD (20 of them one bankrupt bank's shell, 71973900, in
+  2023-24). 45 remain: 3 flagged by the data layer and 42 large moves with
+  no corporate action on the day. By name and date most are known events
+  (2020-03-09 in oil, a bank failing in March 2023, bankruptcies and
+  emergences); none was checked against a filing, so each is **to verify**,
+  first among them 156789200 on 2023-05-19, +458%. The 14.75-times and 1,200-times returns of the earlier
+  panel do not appear before the screen; the largest is that +458%.
+- **The earlier list of 87** (190 stocks, 2026-12-19) cannot be compared row
+  by row: the first run of this pass overwrote it before a copy was taken.
+  Its totals survive (87 held, 26 flagged by the data layer, largest
+  +119,850%).
+- **The fallback share fell from 12.8% to 3.8%** because the data layer's
+  counts start earlier (cover pages and the financial-statement data sets,
+  not only company facts) and cover every class. Of the 136,461 priced stock-days with no cap (forecast days or
+  not), 126,546 are before the issuer's first public count (78% of 2009,
+  34% of 2010), 4,257 are counts past 550 days, 484 were refused as on the
+  wrong scale and 5,174 are gaps of other kinds (by stock in
+  `docs/agent/risk.md`).
+- **What is left above five times** is listed in the table above. The
+  wrong-scale counts named under "Share counts" are in it; the two with the
+  most days (88612800, 82787600) are companies that issued shares many
+  times over, which the measure counts as it would an error.
 
 ## Limits
 
 - **No real-market evidence yet**, and the M4 gate is open for that reason.
-  The stored prices cover 190 common stocks while the backfill runs. Every
+  The stored prices cover 459 common stocks, all of them survivors, and will
+  not grow before the backfill resumes on 2027-01-01. Every
   accuracy number above is from synthetic markets whose structure the
   fundamental model shares (linear factors, observed exposures). That favours
   it over the baselines; real markets will be less kind. The same command
@@ -967,12 +1096,13 @@ not reach zero.
 - **Look-ahead in sector and universe membership**, as stated under
   "Timing".
 - **Real extreme moves are held out with the bad prints** when no corporate
-  action is on the day, and true changes of share count are used one filing
-  late. Both are listed in `data/risk/reports/` for the data stream.
-- **Wrong caps the model cannot see**: share-class mismatches and all-class
-  totals in the share facts. Ten securities on the real panel never have a
-  share count and are covered by the fallback only
-  (`docs/agent/risk.md`).
+  action is on the day (42 on the stored panel, listed in
+  `data/risk/reports/excluded_returns.csv`).
+- **Wrong caps the model cannot see**: whatever is wrong in `share_count`
+  and passes the last-resort rule (see "Share counts"). An update does see
+  a revised company value: the state keeps the company values it used
+  beside the caps and the returns, and refuses to continue when any of the
+  three differ over the trailing 252 days (state version 3).
 - **Daily data, and a horizon between a day and a month.** Forecasts are
   annualized daily variances (times 252) with Newey-West at 2 lags; with
   trending returns they sit above one-day risk and near 21-day risk.

@@ -205,7 +205,7 @@ def test_fit_and_update_commands_on_stored_tables(tmp_path, monkeypatch, capsys)
     excluded = pl.read_csv(reports / "excluded_returns.csv")
     assert excluded.columns == ["date", "sid", "value", "reason"] and excluded.height >= 1
     assert "flagged by the data layer" in excluded["reason"].to_list()
-    assert (reports / "share_counts_not_accepted.csv").exists()
+    assert not (reports / "share_counts_not_accepted.csv").exists()
     meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
     assert meta["first_date"] == "2015-01-02" and meta["last_date"] == days_all[-1].isoformat()
 

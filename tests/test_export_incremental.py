@@ -188,6 +188,7 @@ step = st.tuples(
 )
 
 
+@pytest.mark.slow
 @settings(max_examples=350, deadline=None)
 @given(st.lists(step, min_size=8, max_size=40), st.booleans())
 def test_incremental_export_equals_a_rebuild_whenever_it_is_taken(steps, grouped):

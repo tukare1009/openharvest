@@ -55,22 +55,26 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
    follow-up (pull request 17); Knight exits into Swift with no link.
 3. M4 gate is open: no real-data accuracy yet. When the panel is full, run
    `python -m openharvest.risk validate --docs`, decide on the eigenfactor
-   adjustment, and re-measure the noise correction. The fit meets its 30 s
-   budget at 3,000 stocks by under a second and takes 77 s at 8,000.
-4. Data follow-up merged (pull request 17; reviewed, fixed, the fixes not
-   reviewed a second time): share counts per security with causal flags,
-   curated price decisions, exits from filings, typing. Its invariants are
-   generated in `data/reports/quality.md` and read zero. Next, a consumer
-   pass (exact changes in `data.md`): the risk model and backtester read
-   `shares.counts_on`, skip `suspect_price` closes, book exits into unpriced
-   acquirers at the last close, apply an exit's receipts before the
-   acquirer's same-day actions, open no position under a $1 close; refit
-   everything under `data/risk/` (stale since the rebuild); add
-   `data/curated/`, the new master JSON files and the cover-count cache to
-   the nightly backup. Known wrong, listed in `data.md`: treasury shares
-   counted for a few issuers (Schwab, Accenture), 396 unpriced first counts
-   on the wrong scale, 46 spin-offs booked as returns of capital, 12 special
-   dividends and 7 exits unverified.
+   adjustment, and re-measure the noise correction. The fit with tables is over its 30 s
+   budget at 3,000 stocks (30.8 to 32.7 s on five runs; 27.5 s in memory)
+   and takes 77 s at 8,000; next cuts are named in `risk.md`.
+4. Data follow-up merged (pull request 17) and both consumers switched to
+   it (pull request 19; reviewed, fixed, the fixes not reviewed a second
+   time): the risk model reads `shares.counts_on`, forms no return from a
+   suspect close, and agrees with the backtester's return on every
+   stock-day but three documented ones; the backtester masks suspect
+   closes, reads exits from filings, pays vendor factors above 1 as returns
+   of capital and cashes out mergers into unpriced acquirers (both in
+   `docs/tax-rules.md`). `data/risk/` is refitted (state version 3). A
+   first real-data smoke run finished clean; it is survivor-biased, labels
+   itself so, and is not a result. Open, all listed in `risk.md` and
+   `backtest.md`: the data-package requests (wrong-scale counts for eight
+   issuers, Honeywell 2026-06-29 booked wrongly, five factor rows to
+   retype, prices for six acquirers and CBS past 2019-12-04, twin rows, a
+   treasury flag); 42 held large moves unverified; default suite about
+   180 s against 60 s (proposal: a lighter hypothesis profile by default
+   and `pytest-xdist`); the curated backup not yet run against the real
+   drive.
 5. Before the study grid: time the optimizer with the Ledoit-Wolf baseline
    (up to 253 factors, dense).
 6. M1 gate item not met: 23 of the 34 test companies are priced end to end.

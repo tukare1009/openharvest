@@ -114,6 +114,42 @@ def test_a_security_the_model_does_not_hold_is_stood_in_for_and_counted(
     risk = StoredRisk(model["folder"], hand.panel.dates, tuple(sorted(closes)))
     result = run_hand(dataclasses.replace(hand, risk=risk), "tax_aware", decide="monthly")  # type: ignore[arg-type]
     assert result.counters["risk_rows_filled"] == result.counters["decisions"]
+    # By cause: it has a price on every forecast day, so the model lacks it.
+    assert result.counters["risk_rows_filled_while_priced"] == result.counters["decisions"]
+    # A late listing, an early exit and a security with no prices at all are
+    # stood in for too (the store is asked for every column), and told apart.
+    n = len(base.panel.dates)
+    more = dict(closes)
+    del more[9001]
+    more[9002] = [None] * 5 + [20.0] * (n - 5)  # lists on the sixth day
+    more[9003] = [20.0] * (n - 5) + [None] * 5  # last price five days before the end
+    more[9004] = [None] * n  # an acquirer the store has no prices for
+    even = {sid: 1.0 / N for sid in closes if sid != 9001}
+    hand = hand_market(list(base.panel.dates), more, weights={0: even})
+    risk = StoredRisk(model["folder"], hand.panel.dates, tuple(sorted(more)))
+    for lag in (0, 1):
+        result = run_hand(
+            dataclasses.replace(hand, risk=risk),  # type: ignore[arg-type]
+            "index_tracker",
+            decide="daily",
+            fill_lag=lag,
+        )
+        got = {
+            k.removeprefix("risk_rows_filled_"): v
+            for k, v in result.counters.items()
+            if k.startswith("risk_rows_filled_")
+        }
+        # Forecast day is the day before (the first day's is its own): 9002 has
+        # no close on forecast days 0 to 4, so on decisions 0 to 5.
+        days = result.counters["decisions"]
+        assert got["never_priced"] == days and got["not_yet_priced"] == 6, (lag, got)
+        assert got["after_last_price"] >= 1 and got["while_priced"] > 0
+        assert sum(got.values()) == result.counters["risk_rows_filled"]
+        if lag == 0:
+            once = dict(result.counters)
+    # Filling a day late counts each decision's names once, not again at the fill.
+    for name in ("risk_rows_filled", "missing_price_names", "low_price_names"):
+        assert result.counters[name] == once[name] and (once[name] > 0 or "risk" not in name), name
     # Told not to stand in, the source refuses, and the run stops with the day.
     strict = StoredRisk(model["folder"], hand.panel.dates, tuple(sorted(closes)), fill=False)
     with pytest.raises(BacktestError, match="the risk source has no forecast"):

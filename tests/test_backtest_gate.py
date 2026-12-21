@@ -129,6 +129,7 @@ def test_weekly_zero_tax_runs_track_within_a_stated_bound(
     assert result.summary["tax_due"] == 0.0
 
 
+@pytest.mark.slow
 def test_over_many_markets_nothing_leaks_between_decisions() -> None:
     # One market's unexplained shortfall is mostly luck: holdings differ a
     # little from the index between weekly decisions, and that difference

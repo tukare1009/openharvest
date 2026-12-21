@@ -41,6 +41,10 @@ class Panel:
     # How the cap was made: 0 from a current share count, 1 from one carried
     # past its normal age. Recorded with the outputs.
     cap_flag: NDArray[np.uint8] | None = None
+    # The company's market cap where it differs from the security's (an issuer
+    # with several share classes): what the size style is measured on. None:
+    # the security's cap.
+    size_cap: Floats | None = None
 
     def __post_init__(self) -> None:
         shape = (len(self.dates), len(self.sids))
@@ -56,6 +60,7 @@ class Panel:
             ("explained", self.explained),
             ("flagged", self.flagged),
             ("cap_flag", self.cap_flag),
+            ("size_cap", self.size_cap),
         ):
             if o is not None and o.shape != shape:
                 raise ValueError(f"{name} must have shape {shape}, got {o.shape}")
@@ -105,6 +110,7 @@ class Panel:
             explained=None if self.explained is None else self.explained[start:stop],
             flagged=None if self.flagged is None else self.flagged[start:stop],
             cap_flag=None if self.cap_flag is None else self.cap_flag[start:stop],
+            size_cap=None if self.size_cap is None else self.size_cap[start:stop],
         )
 
     def columns(self, idx: Ints) -> Panel:
@@ -125,6 +131,7 @@ class Panel:
             explained=take(self.explained),
             flagged=take(self.flagged),
             cap_flag=take(self.cap_flag),
+            size_cap=take(self.size_cap),
         )
 
     def with_arrays(self, **changes: object) -> Panel:

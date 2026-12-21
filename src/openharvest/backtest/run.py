@@ -326,6 +326,19 @@ def execute(
         "counters": result.counters,
         # Every flagged distribution met on a held security or an index member.
         "flagged": result.flagged,
+        # Stock mergers a holder was cashed out of because the acquirer has no
+        # price in the store (a taxable event the real deal may not have
+        # been), and suspect closes of a held security or an index member
+        # (mark carried, no trading that day).
+        "mergers_cashed_out": result.cashed_out,
+        "suspect_prices": result.suspect_prices,
+        # Vendor price factors applied to a held position's share count (under
+        # 1, or with no last close). Each needs reading: see docs/backtest.md.
+        "factors_restated": result.factors_restated,
+        # What the numbers may be used for. None for a synthetic market (its
+        # own label is the market kind); for a real market on a store that is
+        # not known to be complete, the sentence a reader must see first.
+        "evidence_caveat": sources.info.get("evidence_caveat"),
         "checkpoint_not_used": result.checkpoint_note,
         "redone": redone,
         "optimizer": {

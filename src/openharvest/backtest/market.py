@@ -42,6 +42,18 @@ from ..schemas import CORPORATE_ACTION, INDEX_MEMBERSHIP
 # way is refused.
 SUSPECT_SUFFIX = "suspect_distribution"
 STALE_SOURCE = "derived:stale_price"
+# A close the data package does not stand behind (``tiingo:suspect_price``):
+# never a mark and never a price to trade at.
+SUSPECT_PRICE_SUFFIX = "suspect_price"
+# A ``split`` row that is the vendor's price factor for value that left the
+# company as something other than cash (a spin-off), not a share split:
+# ``docs/data.md``. The close fell by the factor and no share count changed.
+FACTOR_SUFFIX = "adjustment_factor"
+# Distributions the data package checked against the filing. Large, and right.
+CONFIRMED_SUFFIXES = ("distribution_confirmed", "confirmed_special")
+# A price factor and a cash row on one day within this of each other are the
+# same distribution stated twice.
+SAME_DISTRIBUTION = 0.1
 
 RESTATEMENTS = ("split", "stock_dividend")
 DISTRIBUTIONS = ("cash_dividend", "return_of_capital")
@@ -201,6 +213,10 @@ class MarketSource(Protocol):
         """Columns that may not be traded on ``day`` whatever their close says."""
         ...
 
+    def suspect(self, day: int) -> Sequence[int]:
+        """Columns whose stored close on ``day`` was suspect and is not in ``close``."""
+        ...
+
     def group(self, symbol: str) -> str:
         """The "substantially identical" group of ``symbol`` (itself by default)."""
         ...
@@ -264,6 +280,11 @@ COUNTS = (
     "ambiguous_pairs",
     "stated_price_not_used",
     "inconsistent",
+    "suspect_prices",
+    "factors_as_capital",
+    "factors_restated",
+    "distributions_stated_twice",
+    "mergers_cashed_out",
 )
 # At most this many rows of each report are kept; the counts are complete.
 REPORT_ROWS = 200
@@ -288,6 +309,11 @@ class PanelStats:
     ambiguous_pairs: int = 0  # split and distribution on one day, readings differ
     stated_price_not_used: int = 0  # ``other_price`` differs from the close used
     inconsistent: int = 0  # price moves the action table does not explain
+    suspect_prices: int = 0  # closes marked suspect: not a mark, not tradable that day
+    factors_as_capital: int = 0  # vendor price factors paid as a return of capital
+    factors_restated: int = 0  # vendor price factors applied to the share count
+    distributions_stated_twice: int = 0  # a factor and a cash row for one distribution
+    mergers_cashed_out: int = 0  # stock mergers into a security with no price: cashed out
 
     def as_dict(self) -> dict[str, int]:
         return {k: int(getattr(self, k)) for k in self.__dataclass_fields__}
@@ -314,6 +340,9 @@ class MarketPanel:
     steps: dict[int, tuple[Step, ...]] = field(default_factory=dict, repr=False)
     no_trade: dict[int, tuple[int, ...]] = field(default_factory=dict, repr=False)
     reports: dict[str, list[dict[str, Any]]] = field(default_factory=dict, repr=False)
+    # day -> columns whose stored close that day was marked suspect. ``close``
+    # is NaN there: the mark is carried and the security cannot be traded.
+    suspect_days: dict[int, tuple[int, ...]] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         shape = (len(self.dates), len(self.symbols))
@@ -326,6 +355,9 @@ class MarketPanel:
 
     def blocked(self, day: int) -> tuple[int, ...]:
         return self.no_trade.get(day, ())
+
+    def suspect(self, day: int) -> tuple[int, ...]:
+        return self.suspect_days.get(day, ())
 
     def group(self, symbol: str) -> str:
         return self.groups.get(symbol, symbol)
@@ -369,20 +401,38 @@ def _multiplier(kind: str, ratio: Any, where: str) -> float:
 def _ordered(steps: Sequence[Step]) -> tuple[Step, ...]:
     """A day's steps in the order they are booked.
 
-    Shares received in a merger or a spin-off are received after everything
-    else that day: the security received has already been restated and has
-    already paid, so the new holder gets neither on the day (its value to
-    them is the day's close, which is after both). A security's own steps
-    keep their order, so what follows its spin-off stays after it.
+    1. A security that is exchanged for another (a stock merger, a change of
+       id), all of its steps. Its holder has the shares received **before**
+       the security received does anything that day, so they are restated
+       with it and are paid what it pays; :func:`resolve` values them
+       accordingly (the close, restated, plus the day's cash). A security
+       exchanged into one that is itself exchanged that day goes first.
+    2. Every other security's steps.
+    3. A security that spins off another, from its spin-off on. A spun-off
+       share is received **after** everything else that day: the child has
+       already been restated and has already paid, and is worth its close.
+
+    A security's own steps keep their order.
     """
+    leaving = {s.symbol: s.other for s in steps if s.do == "exchange"}
+    order: list[str] = []
+    todo = list(leaving)
+    while todo:
+        # Not received by anything still waiting: nothing is left to hand it shares.
+        ready = [x for x in todo if not any(leaving[y] == x for y in todo if y != x)]
+        order += ready or todo
+        todo = [x for x in todo if x not in order]
+    early = [s for symbol in order for s in steps if s.symbol == symbol]
     late: set[str] = set()
     first: list[Step] = []
     last: list[Step] = []
     for s in steps:
-        if s.do in ("spin_off", "exchange"):
+        if s.symbol in leaving:
+            continue
+        if s.do == "spin_off":
             late.add(s.symbol)
         (last if s.symbol in late else first).append(s)
-    return (*first, *last)
+    return (*early, *first, *last)
 
 
 def resolve(
@@ -399,7 +449,19 @@ def resolve(
 
     1. **Restatements** (split, stock dividend). Dropped, and counted, on a
        day the security also exits: an exit's cash is per share as last
-       quoted, before any restatement.
+       quoted, before any restatement. A ``split`` row whose source ends in
+       ``adjustment_factor`` is not a split: it is the factor ``f`` by which
+       the vendor's close fell when value left the company in a form the
+       vendor does not report (a spin-off). No share count changed. With a
+       last close ``p0`` and ``f > 1`` the holder is paid ``p0 * (1 - 1/f)``
+       a share as a return of capital: the position is unchanged, its basis
+       falls by the amount, and the day's return is the close plus the
+       amount over ``p0``. (The shares of the new company are not in the
+       store; cash that reduces basis is the nearest thing to receiving them
+       tax-free and selling at no gain.) With ``f < 1`` or no last close the
+       factor restates the position, counted. A cash row the same day
+       within ``SAME_DISTRIBUTION`` of the amount is the same distribution
+       stated a second time and is not paid, counted.
     2. **Distributions** (cash dividend, return of capital), each per share
        held after step 1: the amount on a split's ex-date is taken as per
        post-split share (``rules.dividends_per``; ``pre_split`` divides it by
@@ -414,11 +476,16 @@ def resolve(
        values.
     4. **The exit**, if any (cash merger, delisting, worthless, stock merger,
        change of id). A delisting worth nothing is a worthless security. A
-       stock merger pays the acquirer valued as a spun-off child is (close,
-       last close, ``other_price``), or, with none of those, at the price that
-       carries the holding's last value; an acquirer the panel does not have
-       makes it a cash-out at ``ratio * other_price + cash``, or at the last
-       close when no price is stated.
+       stock merger pays shares of the acquirer, received before the
+       acquirer's own steps that day and so worth its close restated by its
+       splits plus what it pays that day (failing a close: its last close,
+       then ``other_price``). An acquirer the panel does not have, or one
+       with no close on or after the day, cannot be held: the merger is a
+       **cash-out** at ``ratio * other_price + cash``, or at the security's
+       last close when no price is stated, counted and listed
+       (``mergers_cashed_out``). That realizes a gain or loss the real deal
+       may not have. A change of id into a security the panel lacks is
+       cashed out the same way (``other_missing``).
     5. **A flagged distribution.** Never paid. If the security has a close
        today and one before, the day is neutralised: the holder's shares are
        restated by the ratio that makes the day's total return zero, as if the
@@ -473,10 +540,89 @@ def resolve(
         groups.setdefault((day, index[str(r["sid"])]), []).append(r)
     exit_days: dict[int, list[int]] = {}
 
+    def is_exit(r: dict[str, Any]) -> bool:
+        return r["kind"] in EXITS or (r["kind"] == "ticker_change" and r["other_sid"] is not None)
+
+    Plain = list[tuple[dict[str, Any], str, dict[str, Any]]]
+
+    def own(
+        rows: list[dict[str, Any]], p0: float | None, leaving: bool, day: int, i: int, count: bool
+    ) -> tuple[Plain, float, float, list[dict[str, Any]]]:
+        """A security-day's restatements and distributions: (row, do, values)
+        in order, the share factor, the cash per share then held, and the
+        flagged rows. ``count`` is false when another security's exchange
+        only wants to know what a share received that day goes on to get."""
+        on, symbol = dates[day], symbols[i]
+        where = f"{on}, security {symbol}"
+        base = {"date": on.isoformat(), "sid": int(symbol)}
+        items: Plain = []
+        factor, paid = 1.0, 0.0
+        left: list[float] = []  # value that left by a price factor, not yet matched to cash
+        for vendor_factor in (False, True):  # real restatements first
+            for r in rows:
+                if r["kind"] not in RESTATEMENTS:
+                    continue
+                if str(r["source"]).endswith(FACTOR_SUFFIX) != vendor_factor:
+                    continue
+                ratio = _multiplier(r["kind"], r["ratio"], where)
+                if leaving:
+                    if count:
+                        counts["restatements_dropped_on_exit"] += 1
+                    items.append((r, "skip", {"notes": ("restatements_dropped_on_exit",)}))
+                elif vendor_factor and ratio > 1.0 and p0 is not None:
+                    amount = p0 / factor * (1.0 - 1.0 / ratio)
+                    if count:
+                        report("factors_as_capital", **base, factor=ratio, cash=amount)
+                    items.append((r, "capital", {"cash": amount, "notes": ("factors_as_capital",)}))
+                    paid += amount
+                    left.append(amount)
+                else:
+                    note = ("factors_restated",) if vendor_factor else ()
+                    if count and vendor_factor:
+                        report("factors_restated", **base, factor=ratio)
+                    items.append((r, "restate", {"ratio": ratio, "notes": note}))
+                    factor *= ratio
+        flagged = []
+        for r in rows:
+            if r["kind"] == "ticker_change" and r["other_sid"] is None:
+                items.append((r, "skip", {"notes": ("ticker_changes_ignored",)}))
+            if r["kind"] not in DISTRIBUTIONS:
+                continue
+            if str(r["source"]).endswith(SUSPECT_SUFFIX):
+                if count:
+                    counts["suspect"] += 1
+                flagged.append(r)
+                continue
+            cash = float(r["cash"])
+            if rules.dividends_per == "pre_split":
+                cash /= factor
+            twin = next((a for a in left if abs(cash / a - 1.0) <= SAME_DISTRIBUTION), None)
+            if twin is not None:
+                left.remove(twin)
+                if count:
+                    report("distributions_stated_twice", **base, cash=cash, by_factor=twin)
+                items.append((r, "skip", {"cash": cash, "notes": ("distributions_stated_twice",)}))
+                continue
+            do = "income" if r["kind"] == "cash_dividend" else "capital"
+            items.append((r, do, {"cash": cash}))
+            paid += cash
+        return items, factor, paid, flagged
+
+    def received(day: int, j: int, stated: Any) -> tuple[float | None, list[str]]:
+        """What a share of column ``j`` received on ``day`` before ``j``'s own
+        steps is worth: its close restated by the day's splits, plus the cash
+        it pays that day."""
+        value, notes = receipt(day, j, stated)
+        if value is not None and usable[day, j] and (day, j) in groups:
+            theirs = groups[(day, j)]
+            last = float(prev[day, j]) if np.isfinite(prev[day, j]) else None
+            _, factor, paid, _ = own(theirs, last, any(is_exit(r) for r in theirs), day, j, False)
+            value = factor * (value + paid)
+        return value, notes
+
     for (day, i), unsorted in sorted(groups.items()):
         rows = sorted(unsorted, key=lambda r: r["action_id"])
         symbol, on = symbols[i], dates[day]
-        where = f"{on}, security {symbol}"
         p0 = float(prev[day, i]) if np.isfinite(prev[day, i]) else None
         px = float(close[day, i]) if usable[day, i] else None
         steps: list[Step] = []
@@ -484,43 +630,13 @@ def resolve(
         def step(r: dict[str, Any], do: str, symbol: str = symbol, **values: Any) -> Step:
             return Step(r["action_id"], symbol, r["kind"], do, source=r["source"], **values)
 
-        leaving = [
-            r
-            for r in rows
-            if r["kind"] in EXITS or (r["kind"] == "ticker_change" and r["other_sid"] is not None)
-        ]
+        leaving = [r for r in rows if is_exit(r)]
         for r in leaving[1:]:
             report("conflicting_exits", date=on.isoformat(), sid=int(symbol), kind=r["kind"])
             steps.append(step(r, "skip", notes=("conflicting_exits",)))
-        factor = 1.0
-        for r in rows:
-            if r["kind"] not in RESTATEMENTS:
-                continue
-            ratio = _multiplier(r["kind"], r["ratio"], where)
-            if leaving:
-                counts["restatements_dropped_on_exit"] += 1
-                steps.append(step(r, "skip", notes=("restatements_dropped_on_exit",)))
-            else:
-                steps.append(step(r, "restate", ratio=ratio))
-                factor *= ratio
-        paid = 0.0  # cash per share now held
-        flagged = []
+        plain, factor, paid, flagged = own(rows, p0, bool(leaving), day, i, True)
+        steps += [step(r, do, **values) for r, do, values in plain]
         pending: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        for r in rows:
-            if r["kind"] == "ticker_change" and r["other_sid"] is None:
-                steps.append(step(r, "skip", notes=("ticker_changes_ignored",)))
-            if r["kind"] not in DISTRIBUTIONS:
-                continue
-            if str(r["source"]).endswith(SUSPECT_SUFFIX):
-                counts["suspect"] += 1
-                flagged.append(r)
-                continue
-            cash = float(r["cash"])
-            if rules.dividends_per == "pre_split":
-                cash /= factor
-            do = "income" if r["kind"] == "cash_dividend" else "capital"
-            steps.append(step(r, do, cash=cash))
-            paid += cash
         if factor != 1.0 and paid > 0 and p0 is not None:
             other_reading = paid * factor if rules.dividends_per == "pre_split" else paid / factor
             gap = abs(paid - other_reading) * factor / p0
@@ -598,17 +714,33 @@ def resolve(
                 cash = float(r["cash"] or 0.0)
                 stated = r["other_price"]
                 j = index.get(str(r["other_sid"]))
-                if j is None:
-                    counts["other_missing"] += 1
+                gone = j is not None and not usable[day:, j].any()
+                if j is None or (gone and kind == "merger_stock"):
                     worth = ratio * float(stated) + cash if stated is not None else (p0 or 0.0)
-                    missing = ("actions_other_missing",)
+                    missing: tuple[str, ...] = ()
+                    if j is None:
+                        counts["other_missing"] += 1
+                        missing += ("actions_other_missing",)
+                    if kind == "merger_stock":
+                        missing += ("mergers_cashed_out",)
+                        report(
+                            "mergers_cashed_out",
+                            date=on.isoformat(),
+                            sid=int(symbol),
+                            other_sid=int(r["other_sid"]),
+                            value=worth,
+                            why="the acquirer is not in the panel"
+                            if j is None
+                            else "the acquirer has no price on or after the day",
+                        )
+                    into = str(r["other_sid"])  # for the record only: nothing is received
                     steps.append(
-                        step(r, "cash_out", value=worth, notes=missing)
+                        step(r, "cash_out", value=worth, notes=missing, other=into)
                         if worth > 0
-                        else step(r, "worthless", notes=missing)
+                        else step(r, "worthless", notes=missing, other=into)
                     )
                 else:
-                    value, notes = receipt(day, j, stated)
+                    value, notes = received(day, j, stated)
                     if value is None and p0 is not None and p0 > cash:
                         value = (p0 - cash) / ratio
                         notes.append("receipts_valued_by_carry")
@@ -747,7 +879,11 @@ def check_actions(
     ``rules.move_band`` (it is a price move, not an unrecorded split); a cash
     amount should not exceed a quarter of the last close unless it is flagged;
     a delisting or cash-merger value should lie inside the same band of the
-    last close. Every exception is returned.
+    last close. A distribution the data package confirmed against the filing
+    (``CONFIRMED_SUFFIXES``) explains its day and is not an exception. A
+    suspect close is not in ``close`` at all (:func:`build_panel` removes
+    it), so neither it nor the day after is judged against it. Every
+    exception is returned.
     """
     lo, hi = rules.move_band
     index = {s: i for i, s in enumerate(symbols)}
@@ -764,10 +900,11 @@ def check_actions(
             factor[day, i] *= float(r["ratio"])
         elif kind in DISTRIBUTIONS:
             flagged = str(r["source"]).endswith(SUSPECT_SUFFIX)
+            confirmed = str(r["source"]).endswith(CONFIRMED_SUFFIXES)
             large = bool(np.isfinite(p0)) and float(r["cash"]) > 0.25 * p0
-            if flagged or large:
+            if flagged or large or confirmed:
                 quiet[day, i] = False
-            if large and not flagged:
+            if large and not flagged and not confirmed:
                 out.append(
                     {
                         **base,
@@ -813,12 +950,18 @@ def build_panel(
     *,
     groups: dict[str, str] | None = None,
     rules: PanelRules | None = None,
+    suspect: np.ndarray | None = None,
 ) -> MarketPanel:
     """Check the inputs, place each action on a trading day and derive the returns.
 
     ``actions`` must meet the ``corporate_action`` contract. A row for a
     security outside ``symbols`` or dated outside the calendar is left out and
     counted. An ex-date that is not a trading day moves to the next one.
+
+    ``suspect`` (days, stocks) marks closes the data package does not stand
+    behind. Each is taken out of ``close``: the security keeps its last mark
+    that day, cannot be traded, and the next day's return is measured from
+    the last good close. They are counted and listed.
     """
     rules = rules or PanelRules()
     dates = tuple(dates)
@@ -829,6 +972,20 @@ def build_panel(
     close = np.asarray(close, dtype=np.float64)
     if close.shape != (len(dates), len(symbols)):
         raise ValueError("close must have shape (days, stocks)")
+    suspect_days: dict[int, tuple[int, ...]] = {}
+    suspect_rows: list[dict[str, Any]] = []
+    if suspect is not None and suspect.any():
+        if suspect.shape != close.shape:
+            raise ValueError("suspect must have the shape of close")
+        marked = suspect & np.isfinite(close)
+        for day in np.flatnonzero(marked.any(axis=1)).tolist():
+            cols = np.flatnonzero(marked[day])
+            suspect_days[day] = tuple(int(c) for c in cols)
+            suspect_rows += [
+                {"date": dates[day].isoformat(), "sid": ids[c], "close": float(close[day, c])}
+                for c in cols.tolist()
+            ]
+        close = np.where(marked, np.nan, close)
     table = CORPORATE_ACTION.validate(actions)
     n_all = len(table)
     table = table.filter(pl.col("sid").is_in(ids))
@@ -855,6 +1012,8 @@ def build_panel(
         outside_universe,
         int((~inside).sum()),
         moved,
+        suspect_days,
+        suspect_rows,
     )
 
 
@@ -869,9 +1028,14 @@ def assemble(
     outside_universe: int = 0,
     outside_calendar: int = 0,
     moved: int = 0,
+    suspect_days: dict[int, tuple[int, ...]] | None = None,
+    suspect_rows: Sequence[dict[str, Any]] = (),
 ) -> MarketPanel:
     """A panel from closes and placed action rows: resolve, derive, check, hash."""
     resolved = resolve(close, symbols, dates, days, table, rules)
+    resolved.counts["suspect_prices"] = len(suspect_rows)
+    if suspect_rows:
+        resolved.reports["suspect_prices"] = list(suspect_rows)[:REPORT_ROWS]
     total, price = returns_from(close, symbols, resolved)
     odd = check_actions(close, symbols, dates, days, table, rules)
     resolved.counts["inconsistent"] = len(odd)
@@ -899,6 +1063,7 @@ def assemble(
         steps=resolved.steps,
         no_trade=resolved.no_trade,
         reports=resolved.reports,
+        suspect_days=dict(suspect_days or {}),
     )
 
 

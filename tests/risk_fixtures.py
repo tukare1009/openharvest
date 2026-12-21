@@ -2,7 +2,7 @@
 
 Nothing here is real data. ``write_tables`` lays out a small data root the way
 the data stream does (security master, versioned prices with a ``CURRENT``
-pointer, corporate actions, point-in-time fundamentals), so the real-data path
+pointer, corporate actions, point-in-time fundamentals, share counts), so the real-data path
 of the risk model is tested end to end without any download.
 """
 
@@ -15,8 +15,15 @@ import numpy as np
 import polars as pl
 
 from openharvest.data import fundamentals
+from openharvest.data import shares as share_data
 from openharvest.data.paths import Layout
-from openharvest.schemas import CORPORATE_ACTION, FUNDAMENTAL_PIT, PRICE_DAILY, SECURITY
+from openharvest.schemas import (
+    CORPORATE_ACTION,
+    FUNDAMENTAL_PIT,
+    PRICE_DAILY,
+    SECURITY,
+    SHARE_COUNT,
+)
 from openharvest.synthetic import business_days
 
 SICS = (2834, 3674, 1311, 4911, 6021, 2080, 5311, 3711, 7372, 4011)
@@ -109,6 +116,42 @@ def fact_rows(
                     later = _next_weekday(filed + timedelta(days=int(rng.integers(20, 300))))
                     add(concept, start, end, later, ytd[concept] * 1.07, form=form + "/A")
     return rows
+
+
+def share_rows(rows: list[dict]) -> pl.DataFrame:
+    """``share_count`` rows from the fields that matter to a test: ``sid``,
+    ``period_end``, ``available``, ``value``, and any of the others."""
+    base = dict(
+        class_id="all", listed=True, role="economic", source="companyfacts", flag="accepted",
+        factor=None, final_flag=None, final_from=None, reason="test",
+    )  # fmt: skip
+    out = []
+    for at, given in enumerate(rows):
+        row = {**base, **given}
+        day = row["available"]
+        row.setdefault("accepted", datetime.combine(day, time(15, 0), tzinfo=UTC))
+        row.setdefault("accession", f"{row['sid']:010d}-{at:06d}")
+        row.setdefault("shares", row["value"])
+        row.setdefault("basis_date", row["period_end"])
+        out.append(row)
+    if not out:
+        return SHARE_COUNT.empty()
+    return SHARE_COUNT.conform(pl.DataFrame(out, schema_overrides=SHARE_COUNT.schema()))
+
+
+def counts_from_facts(facts: pl.DataFrame) -> pl.DataFrame:
+    """The ``share_count`` table the data layer would build from plain company
+    counts: every filing accepted as filed, on the share basis of its period end."""
+    filed = facts.filter(pl.col("concept") == "SharesOutstanding").sort("sid", "available")
+    return share_rows(
+        [
+            {
+                "sid": r["sid"], "period_end": r["period_end"], "available": r["available"],
+                "accepted": r["accepted"], "accession": r["accession"], "value": r["value"],
+            }
+            for r in filed.iter_rows(named=True)
+        ]
+    )  # fmt: skip
 
 
 def write_tables(
@@ -205,6 +248,8 @@ def write_tables(
     layout.fundamentals.mkdir(parents=True)
     facts = pl.DataFrame(fact_list, schema=FUNDAMENTAL_PIT.schema())
     FUNDAMENTAL_PIT.conform(facts).write_parquet(layout.fundamentals / "fundamental_pit.parquet")
+    layout.shares.mkdir(parents=True)
+    counts_from_facts(facts).write_parquet(share_data.share_count_path(layout))
     return layout
 
 

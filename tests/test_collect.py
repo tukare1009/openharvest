@@ -237,3 +237,131 @@ def test_backup_keeps_the_id_registry_and_never_replaces_it_with_a_smaller_one(t
     )
     assert (copy / "sid_registry.json").read_text(encoding="utf-8") == '{"a": 1, "b": 2}'
     assert main(["--root", str(root), "--backup", str(dest)]) == 1
+
+
+def test_backup_takes_the_curated_decisions_and_checks_them_by_hash(tmp_path):
+    from openharvest.collect import CURATED_PATHS, backup_curated, main
+
+    data, bak = tmp_path / "data", tmp_path / "bak"
+    assert backup_curated(data, bak) == (0, [])  # nothing there yet: nothing to do
+    files = {
+        "curated/terminal.json": b'[{"sid": 1}]',
+        "curated/notes/price_rules.json": b"{}",
+        "master/cancelled_shares.json": b"[1]",
+        "master/continued_listings.json": b"[2]",
+        "sec/cache/cover_counts.parquet": b"PAR1" + bytes(range(256)) * 40 + b"PAR1",
+    }
+    for name, body in files.items():
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_bytes(body)
+    (data / "master" / "security.parquet").write_bytes(b"rebuilt from sources: not copied")
+    (data / "collected").mkdir()
+    assert main(["--root", str(data / "collected"), "--backup", str(bak / "collected")]) == 0
+    for name, body in files.items():
+        assert (bak / name).read_bytes() == body, name
+    assert not (bak / "master" / "security.parquet").exists()
+    assert set(CURATED_PATHS) == {"curated", *(n for n in files if not n.startswith("curated"))}
+    assert backup_curated(data, bak) == (0, [])  # same hashes: nothing copied
+    # Same size, different bytes: a size check would miss it, the hash does not.
+    (data / "master" / "cancelled_shares.json").write_bytes(b"[9]")
+    assert backup_curated(data, bak) == (1, [])
+    assert (bak / "master" / "cancelled_shares.json").read_bytes() == b"[9]"
+    assert (bak / "master" / "cancelled_shares.json.prev").read_bytes() == b"[1]"
+    # A copy that has rotted is replaced from the original the next night.
+    (bak / "curated" / "terminal.json").write_bytes(b'[{"sid": 7}]')
+    assert backup_curated(data, bak) == (1, [])
+    assert (bak / "curated" / "terminal.json").read_bytes() == files["curated/terminal.json"]
+    # A file that has gone from the data root is reported and its copy kept.
+    (data / "curated" / "terminal.json").unlink()
+    (data / "sec" / "cache" / "cover_counts.parquet").unlink()
+    assert backup_curated(data, bak) == (
+        0,
+        [
+            "missing: curated/terminal.json (the backup copy is kept)",
+            "missing: sec/cache/cover_counts.parquet (the backup copy is kept)",
+        ],
+    )
+    assert (bak / "curated" / "terminal.json").exists()
+    assert main(["--root", str(data / "collected"), "--backup", str(bak / "collected")]) == 1
+
+
+def test_a_damaged_original_never_replaces_a_good_backup_copy(tmp_path, monkeypatch):
+    from openharvest import collect
+    from openharvest.collect import backup_curated
+
+    data, bak = tmp_path / "data", tmp_path / "bak"
+    good = {
+        "curated/terminal.json": json.dumps([{"sid": n} for n in range(40)]).encode(),
+        "master/cancelled_shares.json": b"[1, 2, 3]",
+        "sec/cache/cover_counts.parquet": b"PAR1" + b"x" * 500 + b"PAR1",
+    }
+    for name, body in good.items():
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_bytes(body)
+    assert backup_curated(data, bak) == (3, [])
+
+    def copies_are_good():
+        return all((bak / name).read_bytes() == body for name, body in good.items())
+
+    # Empty, cut short in the middle, and a parquet file without its end.
+    (data / "curated" / "terminal.json").write_bytes(b"")
+    (data / "master" / "cancelled_shares.json").write_bytes(b"[1, 2")
+    (data / "sec" / "cache" / "cover_counts.parquet").write_bytes(b"PAR1" + b"x" * 300)
+    copied, problems = backup_curated(data, bak)
+    assert copied == 0 and copies_are_good()
+    assert problems == [
+        "not whole: curated/terminal.json is empty (the backup copy is kept)",
+        "not whole: master/cancelled_shares.json is truncated or not JSON "
+        "(the backup copy is kept)",
+        "not whole: sec/cache/cover_counts.parquet is truncated or not parquet "
+        "(the backup copy is kept)",
+    ]
+    # Whole, but under half of what was there: most of it has been lost.
+    (data / "curated" / "terminal.json").write_bytes(b'[{"sid": 1}]')
+    (data / "master" / "cancelled_shares.json").write_bytes(b"[1, 2, 3]")
+    (data / "sec" / "cache" / "cover_counts.parquet").write_bytes(
+        good["sec/cache/cover_counts.parquet"]
+    )
+    copied, problems = backup_curated(data, bak)
+    assert copied == 0 and copies_are_good()
+    assert problems == [
+        "not whole: curated/terminal.json is under half the size of its copy "
+        "(the backup copy is kept)"
+    ]
+    # An edit that removes a few entries is an edit.
+    smaller = json.dumps([{"sid": n} for n in range(30)]).encode()
+    (data / "curated" / "terminal.json").write_bytes(smaller)
+    assert backup_curated(data, bak) == (1, [])
+    assert (bak / "curated" / "terminal.json").read_bytes() == smaller
+    good["curated/terminal.json"] = smaller
+    # A copy that does not arrive whole leaves the old copy where it was.
+    (data / "master" / "cancelled_shares.json").write_bytes(b"[1, 2, 3, 4]")
+    real = collect.shutil.copyfileobj
+
+    def half(source, target, *args):
+        target.write(source.read()[:5])
+
+    monkeypatch.setattr(collect.shutil, "copyfileobj", half)
+    copied, problems = backup_curated(data, bak)
+    assert copied == 0 and copies_are_good()
+    assert problems == [
+        "changed: master/cancelled_shares.json could not be copied whole; "
+        "the backup copy is as it was"
+    ]
+    assert not list(bak.rglob("*.new"))
+
+    def fails(source, target, *args):
+        raise OSError("the drive is full")
+
+    monkeypatch.setattr(collect.shutil, "copyfileobj", fails)
+    copied, problems = backup_curated(data, bak)
+    assert copied == 0 and copies_are_good() and "(OSError)" in problems[0]
+    monkeypatch.setattr(collect.shutil, "copyfileobj", real)
+    assert backup_curated(data, bak) == (1, [])
+    # A first copy of a damaged original is not made at all.
+    (data / "master" / "continued_listings.json").write_bytes(b"")
+    assert backup_curated(data, bak) == (
+        0,
+        ["not whole: master/continued_listings.json is empty (not copied)"],
+    )
+    assert not (bak / "master" / "continued_listings.json").exists()

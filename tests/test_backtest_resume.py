@@ -116,6 +116,16 @@ def test_a_checkpoint_for_other_inputs_or_other_code_is_not_resumed_from(tmp_pat
     straight = execute(spec, tmp_path / "straight")
     note = "written for other inputs, settings or code"
 
+    # A checkpoint in an earlier layout is whole, not damaged, and is called that.
+    old = stopped(spec, tmp_path / "old")
+    raw = old.read_bytes()
+    assert raw.startswith(CHECKPOINT_MAGIC) and CHECKPOINT_MAGIC.endswith(b"-3\n")
+    old.write_bytes(raw.replace(b"-3\n", b"-2\n", 1))
+    outcome = execute(spec, tmp_path / "old")
+    assert outcome.state == "ran"
+    assert outcome.manifest["checkpoint_not_used"] == "written by another version of the code"
+    same(outcome.folder, straight.folder)
+
     # The same run id, other code.
     stopped(spec, tmp_path / "code", code={"git_sha": "0" * 7, "dirty": False})
     outcome = execute(spec, tmp_path / "code", code={"git_sha": "1" * 7, "dirty": False})

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import pickle
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -51,9 +52,10 @@ from .tables import DAILY, TAX_YEAR
 from .taxes import Mirror, YearTax, chain, liquidation
 
 _GRID = 10**SHARE_GRID
-CHECKPOINT_VERSION = 2
+CHECKPOINT_VERSION = 3
 # A checkpoint file is this, the SHA-256 of the rest, then the rest.
-CHECKPOINT_MAGIC = b"openharvest-checkpoint-2\n"
+CHECKPOINT_MAGIC = b"openharvest-checkpoint-3\n"
+_OTHER_VERSION = re.compile(rb"openharvest-checkpoint-\d+\n")
 
 COUNTERS = (
     "actions_applied",
@@ -70,8 +72,18 @@ COUNTERS = (
     "stale_exits",  # held security closed at its last price after it stopped pricing
     "id_changes_as_exchange",  # change of id into an id in use, booked as an exchange
     "blocked_names",  # securities kept out of a decision on a neutralised day
+    "factors_as_capital",  # a vendor price factor paid to a holder as a return of capital
+    "factors_restated",  # a vendor price factor applied to a held position's share count
+    "distributions_stated_twice",  # a cash row not paid: a price factor already covers it
+    "mergers_cashed_out",  # a held stock merger into a security with no price, cashed out
+    "suspect_price_days",  # a held security or index member whose close that day is suspect
+    "low_price_names",  # names kept out of a decision: not held, close under min_open_price
     "risk_first_day",  # decisions on the first day, served that day's own forecast
-    "risk_rows_filled",  # forecast rows the risk store had to make up
+    "risk_rows_filled",  # forecast rows the risk store had to make up, by cause:
+    "risk_rows_filled_not_yet_priced",  # the security's first close is after the forecast day
+    "risk_rows_filled_after_last_price",  # its last close is before the forecast day
+    "risk_rows_filled_never_priced",  # it has no close in the panel at all
+    "risk_rows_filled_while_priced",  # it has closes on both sides: the model lacks it
     "orders_replaced",  # a pending trade list overtaken by a newer decision
     "orders_unfilled",  # a trade list still pending when the run ended
     "order_lines_dropped",  # lines of a delayed trade list that could not be booked
@@ -154,6 +166,9 @@ class State:
     booked_sid: dict[int, int] = field(default_factory=dict)  # realization -> sid then
     income_sid: dict[int, int] = field(default_factory=dict)  # dividend -> sid then
     flagged: list[tuple[Any, ...]] = field(default_factory=list)  # suspect rows met
+    cashed_out: list[tuple[Any, ...]] = field(default_factory=list)  # mergers cashed out
+    suspect_prices: list[tuple[Any, ...]] = field(default_factory=list)  # suspect closes met
+    factors_restated: list[tuple[Any, ...]] = field(default_factory=list)  # f < 1 rows applied
     early_years: set[int] = field(default_factory=set)  # settled inside a wash window
     pending: _Order | None = None
     expect: dict[str, Fraction] = field(default_factory=dict)  # shares the flows imply
@@ -321,6 +336,11 @@ class Result:
     resumed_at: list[int]
     ledger: Ledger
     flagged: list[dict[str, Any]] = field(default_factory=list)  # suspect rows met
+    # Stock mergers a holder was cashed out of, with the value; suspect closes
+    # of a held security or an index member.
+    cashed_out: list[dict[str, Any]] = field(default_factory=list)
+    suspect_prices: list[dict[str, Any]] = field(default_factory=list)
+    factors_restated: list[dict[str, Any]] = field(default_factory=list)
     checkpoint_note: str | None = None  # why a checkpoint found was not used
 
 
@@ -411,6 +431,7 @@ class Engine:
         self._stamp: dict[str, tuple[int, Fraction, int]] = {}  # symbol -> (stamp, basis, lots)
         self._basis = ZERO
         self._pos = np.zeros(len(self.symbols))
+        self._priced_span: tuple[np.ndarray, np.ndarray] | None = None
         self._synced = -1
         self._active: tuple[np.ndarray, tuple[str, ...]] | None = None
         self._sync()
@@ -450,6 +471,10 @@ class Engine:
             return False
         n = len(CHECKPOINT_MAGIC)
         digest, payload = raw[n : n + 32], raw[n + 32 :]
+        if raw[:n] != CHECKPOINT_MAGIC and _OTHER_VERSION.match(raw):
+            # Whole and well-formed, in a layout this code does not read.
+            self.checkpoint_note = "written by another version of the code"
+            return False
         if raw[:n] != CHECKPOINT_MAGIC or hashlib.sha256(payload).digest() != digest:
             self.checkpoint_note = "damaged: it does not match its checksum"
             return False
@@ -517,6 +542,12 @@ class Engine:
         mark_before = st.mark.copy()
         st.mark[priced] = close[priced]
         self._sync()
+        for i in getattr(self.market, "suspect", lambda _day: ())(day):
+            has = bool(self._pos[i] > 0)
+            member = day > 0 and bool(self.index.weights(day - 1)[i] > 0)
+            if has or member:
+                st.counters["suspect_price_days"] += 1
+                st.suspect_prices.append((on, self.sid[self.symbols[i]], has, member))
         self._check_value(day, on, priced, mark_before)
         st.seen |= priced
 
@@ -627,6 +658,13 @@ class Engine:
                 return
             if a.do in ("restate", "neutralise"):
                 ratio = _exact(a.ratio, "ratio")
+                if "factors_restated" in a.notes:
+                    # A vendor factor applied to the share count. Right for a
+                    # consolidation, wrong for a reverse split the vendor
+                    # folded a distribution into: listed so each can be read.
+                    st.factors_restated.append(
+                        (on, self.sid[a.symbol], float(a.ratio or 0.0), float(held))
+                    )
                 ledger.split(a.symbol, on, ratio)
                 expect[a.symbol] = held * ratio
                 if a.do == "neutralise":
@@ -683,6 +721,10 @@ class Engine:
         st.cash += held * value
         st.proceeds += held * value
         st.expect.pop(a.symbol, None)
+        if "mergers_cashed_out" in a.notes:
+            st.cashed_out.append(
+                (on, self.sid[a.symbol], int(a.other or 0), float(held), float(held * value))
+            )
 
     def _receipt_mark(self, a: Step, day: int) -> None:
         """A security received before it has ever had a price is marked at the step's value."""
@@ -803,17 +845,29 @@ class Engine:
         self._active = (active, tuple(self.symbols[i] for i in active))
         return self._active
 
-    def _prices(self, day: int, active: np.ndarray) -> tuple[Floats, np.ndarray]:
-        """Today's closes for ``active`` (NaN where a name cannot be traded) and the mask."""
+    def _prices(
+        self, day: int, active: np.ndarray, count: bool = True
+    ) -> tuple[Floats, np.ndarray]:
+        """Today's closes for ``active`` (NaN where a name cannot be traded) and the mask.
+
+        ``count`` is false when a delayed list is filled: the names were
+        counted at the decision, and a decision is counted once.
+        """
         st = self.state
         prices = self.market.close[day, active].astype(np.float64)
         usable = np.isfinite(prices) & (prices > 0)
-        st.counters["missing_price_names"] += int((~usable).sum())
+        st.counters["missing_price_names"] += int((~usable).sum()) if count else 0
         blocked = self.market.blocked(day)
         if len(blocked):
             stop = np.isin(active, np.asarray(blocked)) & usable
             st.counters["blocked_names"] += int(stop.sum())
             usable &= ~stop
+        floor = self.cfg.min_open_price
+        if floor > 0:
+            # No new position under the floor; one already held stays and can be sold.
+            low = usable & (prices < floor) & ~(self._pos[active] > 0)
+            st.counters["low_price_names"] += int(low.sum()) if count else 0
+            usable &= ~low
         return np.where(usable, prices, np.nan), usable
 
     def _decide(self, day: int, on: date) -> dict[str, Any]:
@@ -870,7 +924,43 @@ class Engine:
             return {}
         return self._book(day, on, book, risk, target, prices, usable, trades)
 
-    def _risk(self, day: int, symbols: tuple[str, ...]) -> Any:
+    def _span(self) -> tuple[np.ndarray, np.ndarray]:
+        """Each security's first and last day with a close (-1: none in the panel)."""
+        if self._priced_span is None:
+            has = np.isfinite(self.market.close) & (self.market.close > 0)
+            first = np.where(has.any(axis=0), has.argmax(axis=0), -1)
+            last = np.where(has.any(axis=0), len(has) - 1 - has[::-1].argmax(axis=0), -1)
+            self._priced_span = (first, last)
+        return self._priced_span
+
+    def _count_filled(self, day: int) -> None:
+        """Forecast rows the risk store made up for this decision, by cause.
+
+        The store is asked for every security of the panel, so most stand-ins
+        are for securities with no price on the forecast day, which no
+        decision can trade; only ``while_priced`` rows can reach a trade list.
+        """
+        counters = self.state.counters
+        counters["risk_rows_filled"] += int(getattr(self.risk, "last_filled", 0))
+        made_up = getattr(self.risk, "last_filled_sids", ())
+        if not made_up:
+            return
+        first, last = self._span()
+        at = max(day - int(getattr(self.risk, "lag", 0)), 0)
+        column = {v: self.col[k] for k, v in self.sid.items()}
+        for sid in made_up:
+            j = column[int(sid)]
+            if first[j] < 0:
+                cause = "never_priced"
+            elif at < first[j]:
+                cause = "not_yet_priced"
+            elif at > last[j]:
+                cause = "after_last_price"
+            else:
+                cause = "while_priced"
+            counters[f"risk_rows_filled_{cause}"] += 1
+
+    def _risk(self, day: int, symbols: tuple[str, ...], count: bool = True) -> Any:
         st = self.state
         try:
             raw = self.risk.risk(day)
@@ -880,7 +970,8 @@ class Engine:
             ) from err
         risk, uncovered = align_risk(raw, symbols)
         st.counters["uncovered_names"] += uncovered
-        st.counters["risk_rows_filled"] += int(getattr(self.risk, "last_filled", 0))
+        if count:
+            self._count_filled(day)
         st.counters["risk_first_day"] += bool(getattr(self.risk, "last_first_day", False))
         if raw.as_of > self.market.dates[day]:
             raise BacktestError(
@@ -909,12 +1000,12 @@ class Engine:
         started = time.perf_counter()
         self._sync()
         active, symbols = self._universe(day)
-        prices, usable = self._prices(day, active)
+        prices, usable = self._prices(day, active, count=False)
         target = np.where(usable, self.index.weights(day)[active], 0.0)
         total = float(target.sum())
         target = target / total if total > 0 else target
         book = export_lots(st.ledger, symbols, on)
-        risk = self._risk(day, symbols)
+        risk = self._risk(day, symbols, count=False)
         price = np.where(usable, prices, 0.0)
         dropped = 0
         where = {int(lot): j for j, lot in enumerate(book.lot_id)}
@@ -1370,6 +1461,18 @@ class Engine:
                     "index_member": member,
                 }
                 for d, sid, do, cash, held, member in st.flagged
+            ],
+            cashed_out=[
+                {"date": d.isoformat(), "sid": sid, "other_sid": other, "shares": n, "value": v}
+                for d, sid, other, n, v in st.cashed_out
+            ],
+            suspect_prices=[
+                {"date": d.isoformat(), "sid": sid, "held": held, "index_member": member}
+                for d, sid, held, member in st.suspect_prices
+            ],
+            factors_restated=[
+                {"date": d.isoformat(), "sid": sid, "factor": f, "shares_before": n}
+                for d, sid, f, n in st.factors_restated
             ],
             checkpoint_note=self.checkpoint_note,
         )

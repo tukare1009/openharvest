@@ -79,12 +79,14 @@ def hand_market(
     weights: dict[int, dict[int, float]] | None = None,
     risk_for: list[int] | None = None,
     rules: PanelRules | None = None,
+    suspect: list[tuple[int, int]] | None = None,
 ) -> Hand:
     """A market from literal closes per security id.
 
     ``weights`` maps a day index to that rebuild's {sid: weight}; by default
     the index is the first security alone, from the first day. ``risk_for``
-    limits the securities the risk source covers.
+    limits the securities the risk source covers. ``suspect`` lists (day
+    index, sid) whose close is marked suspect.
     """
     ids = sorted(closes)
     close = np.array(
@@ -95,7 +97,10 @@ def hand_market(
         dtype=np.float64,
     )
     table = CORPORATE_ACTION.conform(pl.DataFrame(actions or [], schema=CORPORATE_ACTION.schema()))
-    panel = build_panel(dates, [str(s) for s in ids], close, table, rules=rules)
+    marked = np.zeros(close.shape, dtype=np.bool_)
+    for day, sid in suspect or []:
+        marked[day, ids.index(sid)] = True
+    panel = build_panel(dates, [str(s) for s in ids], close, table, rules=rules, suspect=marked)
     weights = weights if weights is not None else {0: {ids[0]: 1.0}}
     members = [
         {"index": "hand", "effective": dates[day], "sid": sid, "weight": w, "shares": 1.0}

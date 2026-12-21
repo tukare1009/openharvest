@@ -22,6 +22,7 @@ from openharvest.backtest.market import (
     check_actions,
     holder_outcome,
 )
+from openharvest.backtest.spec import RunConfig
 from tests.backtest_fixtures import Scripted, action, hand_market, row, run_hand, weekdays
 
 DAYS = weekdays("2024-01-02", 6)
@@ -633,26 +634,361 @@ def test_returns_and_index_are_finite_and_an_exit_ends_the_weight() -> None:
     assert (weights[gone] == 0.0).all()
 
 
-def test_shares_received_in_a_merger_do_not_get_the_acquirers_dividend_that_day() -> None:
-    # The acquirer goes ex-dividend (1.00) on the day of the merger. Two of its
-    # shares, at the close of 30, are what a target share becomes: the close is
-    # ex-dividend, so the new holder is not paid it as well. Whoever held the
-    # acquirer already is. The target's row comes first in the table.
+def test_shares_received_in_a_merger_get_what_the_acquirer_pays_that_day() -> None:
+    # The acquirer goes ex-dividend (1.00) on the day of the merger. A target
+    # share becomes two acquirer shares **before** anything the acquirer does
+    # that day, so the new holder is paid the dividend on them too, and what
+    # the target holder receives is worth 2 x (30 + 1) = 62, the target's last
+    # close. Whoever held the acquirer already is paid as well. The acquirer's
+    # row comes first in the table; the order of booking does not follow it.
     hand, result = run_one(
-        {1: [60, 60, None, None, None, None], 3: [31, 31, 30, 30, 30, 30]},
+        {1: [62, 62, None, None, None, None], 3: [31, 31, 30, 30, 30, 30]},
         [
-            action(1, 1, DAYS[2], "merger_stock", ratio=2.0, other_sid=3),
-            action(2, 3, DAYS[2], "cash_dividend", cash=1.0),
+            action(1, 3, DAYS[2], "cash_dividend", cash=1.0),
+            action(2, 1, DAYS[2], "merger_stock", ratio=2.0, other_sid=3),
         ],
         script={DAYS[0]: {"buy": {"1": 10, "3": 10}}},
         weights={0: {1: 0.5, 3: 0.5}},
     )
-    assert row(result, "dividend_income")["amount"] == 10.0  # the 10 old shares only
+    paid = row(result, "dividend_income")
+    assert (paid["shares"], paid["amount"]) == (30.0, 30.0)  # 10 old shares and 20 received
     assert result.ledger.position("3") == 30
     assert values(result) == [1000, 1000, 1000, 1000, 1000, 1000]
-    assert [(s.symbol, s.do) for s in hand.panel.actions(2)] == [("3", "income"), ("1", "exchange")]
+    assert [(s.symbol, s.do) for s in hand.panel.actions(2)] == [("1", "exchange"), ("3", "income")]
+    assert hand.panel.actions(2)[0].value == 31.0  # the close plus the day's dividend
     assert hand.panel.total_return[2, 0] == pytest.approx(0.0, abs=1e-15)
     assert hand.panel.total_return[2, 1] == pytest.approx(0.0, abs=1e-15)
+
+
+def test_shares_received_in_a_merger_are_restated_with_the_acquirer_that_day() -> None:
+    # The acquirer splits two for one on the day. One acquirer share per
+    # target share, received before the split, is two shares at the close.
+    hand, result = run_one(
+        {1: [60, 60, None, None, None, None], 3: [60, 60, 30, 30, 30, 30]},
+        [
+            action(1, 1, DAYS[2], "merger_stock", ratio=1.0, other_sid=3),
+            action(2, 3, DAYS[2], "split", ratio=2.0),
+        ],
+        initial_cash=600,
+    )
+    assert result.ledger.position("3") == 20
+    assert values(result) == [600.0] * 6
+    assert hand.panel.total_return[2, 0] == pytest.approx(0.0, abs=1e-15)
+
+
+def test_kraft_into_kraft_heinz_by_hand() -> None:
+    # The terms of 2015-07-06 with made-up prices: a Kraft share (last close
+    # 80.00 here) became one Kraft Heinz share and 16.50 in cash. Kraft Heinz
+    # has its first close that day, 66.00 here, and no row of its own.
+    # 10 shares bought at 80.00 = 800.00. After: 10 shares at 66.00 and 165.00,
+    # 825.00 in all, +3.125% on the day. The cash is boot: a gain up to the
+    # lot's gain, here all 25.00 of it, and the rest of the 165.00 comes off
+    # the basis: 800.00 - 140.00 = 660.00, which is 66.00 a share.
+    hand, result = run_one(
+        {1: [80.0, 80.0, None, None, None, None], 3: [None, None, 66.0, 66.0, 66.0, 66.0]},
+        [action(1, 1, DAYS[2], "merger_stock", ratio=1.0, cash=16.5, other_sid=3)],
+        initial_cash=800.0,
+    )
+    assert hand.panel.total_return[2, 0] == pytest.approx((66.0 + 16.5) / 80.0 - 1.0)
+    assert values(result)[1:3] == [800.0, 825.0]
+    (lot,) = result.ledger.lots("3")
+    assert lot.qty == 10 and float(lot.basis) == pytest.approx(660.0)
+    boot = row(result, "realization")
+    assert boot["proceeds"] - boot["basis"] == pytest.approx(25.0)
+    assert result.counters["mergers_cashed_out"] == 0 and hand.panel.stats.unpriced_receipt == 0
+
+
+def test_a_stock_merger_into_a_security_with_no_price_is_a_cash_out() -> None:
+    # The acquirer is not in the panel at all, or has no close from the day
+    # on: its shares cannot be held or marked. The holder is cashed out at the
+    # target's last close, 100, which is a sale the real deal may not have been.
+    for closes, missing in (
+        ({1: [80, 100, None, None, None, None]}, 1),
+        ({1: [80, 100, None, None, None, None], 3: [45, 45, None, None, None, None]}, 0),
+    ):
+        hand, result = run_one(
+            closes,
+            [action(1, 1, DAYS[2], "merger_stock", ratio=2.0, cash=3.0, other_sid=3)],
+            initial_cash=800,
+        )
+        assert result.ledger.position("1") == 0 and result.ledger.position("3") == 0
+        assert values(result) == [800, 1000, 1000, 1000, 1000, 1000]
+        sale = row(result, "realization")
+        assert (sale["proceeds"], sale["basis"]) == (1000.0, 800.0)
+        assert result.counters["mergers_cashed_out"] == 1
+        assert result.counters["actions_other_missing"] == missing
+        assert result.cashed_out == [
+            {
+                "date": DAYS[2].isoformat(), "sid": 1, "other_sid": 3, "shares": 10.0,
+                "value": 1000.0,
+            }
+        ]  # fmt: skip
+        stats = hand.panel.stats
+        assert (stats.mergers_cashed_out, stats.other_missing) == (1, missing)
+        listed = hand.panel.reports["mergers_cashed_out"][0]
+        assert (listed["sid"], listed["other_sid"], listed["value"]) == (1, 3, 100.0)
+        assert hand.panel.total_return[2, 0] == pytest.approx(0.0, abs=1e-15)
+
+
+def test_exits_from_filings_and_confirmed_distributions_are_booked() -> None:
+    # The sources the data layer writes since 2026-12-20: exits read from an
+    # 8-K, a return of capital it confirmed, a special dividend it confirmed.
+    dates = weekdays("2024-01-02", 5)
+    hand = hand_market(
+        dates,
+        {
+            1: [100, 100, None, None, None],  # bought for 104.00 in cash
+            2: [50, 50, None, None, None],  # found worthless
+            3: [100, 100, 70, 70, 70],  # returns 30.00 of capital
+            4: [100, 100, 60, 60, 60],  # pays a special dividend of 40.00
+            5: [10, 10, 10, 10, 10],
+        },
+        actions=[
+            action(1, 1, dates[2], "merger_cash", cash=104.0, source="sec:8-K"),
+            action(2, 2, dates[2], "worthless", source="sec:8-K"),
+            action(3, 3, dates[2], "return_of_capital", cash=30.0,
+                   source="tiingo:distribution_confirmed"),
+            action(4, 4, dates[2], "cash_dividend", cash=40.0, source="tiingo:confirmed_special"),
+        ],
+        weights={0: dict.fromkeys(range(1, 6), 0.2)},
+    )  # fmt: skip
+    script = {dates[0]: {"buy": {"1": 1, "2": 1, "3": 1, "4": 1}}}
+    result = run_hand(hand, Scripted(script), decide="daily", initial_cash=350)
+    assert [round(v, 9) for v in result.tables["daily"]["value"].to_list()] == [
+        350,
+        350,
+        304,
+        304,
+        304,
+    ]  # +4 on the merger, -50 on the worthless one, nothing on the two distributions
+    assert row(result, "dividend_income")["amount"] == 40.0
+    (lot,) = result.ledger.lots("3")
+    assert lot.basis == 70  # the 30.00 came off the basis and is not income
+    assert sorted(result.tables["realization"]["proceeds"].to_list()) == [0.0, 104.0]
+    # Large, and right: neither confirmed distribution is an exception.
+    assert hand.panel.stats.inconsistent == 0 and hand.panel.stats.suspect == 0
+    assert result.counters["suspect_distributions_refused"] == 0
+
+
+# ------------------------------------------------------------ vendor price factors
+
+GE = {1: [200.0, 200.0, 156.0, 156.0, 156.0, 156.0]}
+GE_FACTOR = 1.25
+
+
+def test_a_price_factor_is_value_that_left_not_a_split_ge_2024_by_hand() -> None:
+    # The shape of General Electric on 2024-04-02, with made-up numbers: a
+    # ``split`` row of 1.25 from ``tiingo:adjustment_factor``, last close 200,
+    # close 156. GE Vernova left that day; nobody's GE share count changed.
+    # Read as a split, 10 shares would become 12.5 at 156. Read as it is:
+    #   value that left = 200 x (1 - 1/1.25) = 40 a share,
+    #   the holder keeps 10 shares, now 1,560, and has 400 in cash,
+    #   the basis falls from 2,000 to 1,600, and
+    #   the day's return is (156 + 40) / 200 - 1 = -2%.
+    left = 200.0 * (1.0 - 1.0 / GE_FACTOR)
+    assert left == pytest.approx(40.0)
+    hand, result = run_one(
+        GE,
+        [action(1, 1, DAYS[2], "split", ratio=GE_FACTOR, source="tiingo:adjustment_factor")],
+        initial_cash=2000.0,
+    )
+    (step,) = hand.panel.actions(2)
+    assert (step.do, step.kind, step.notes) == ("capital", "split", ("factors_as_capital",))
+    assert step.cash == pytest.approx(left)
+    assert result.ledger.position("1") == 10  # not 12.5
+    (lot,) = result.ledger.lots("1")
+    assert float(lot.basis) == pytest.approx(2000.0 - 10 * left)
+    assert values(result)[2] == pytest.approx(1560.0 + 10 * left)
+    assert hand.panel.total_return[2, 0] == pytest.approx((156.0 + left) / 200.0 - 1.0)
+    assert hand.panel.total_return[2, 0] == pytest.approx(-0.02)
+    assert hand.panel.price_return[2, 0] == pytest.approx(156.0 / 200.0 - 1.0)
+    assert len(result.tables["dividend_income"]) == 0 and len(result.tables["realization"]) == 0
+    assert result.counters["factors_as_capital"] == 1
+    stats = hand.panel.stats
+    assert (stats.factors_as_capital, stats.factors_restated, stats.inconsistent) == (1, 0, 0)
+    assert hand.panel.reports["factors_as_capital"][0]["factor"] == GE_FACTOR
+    # The same row from the vendor's ordinary source is a split, as before.
+    _, split = run_one(GE, [action(1, 1, DAYS[2], "split", ratio=GE_FACTOR)], initial_cash=2000.0)
+    assert float(split.ledger.position("1")) == pytest.approx(12.5)
+
+
+def test_a_distribution_stated_as_a_factor_and_as_cash_is_paid_once() -> None:
+    # The shape of Kellanova on 2023-10-02, with made-up numbers: a factor of
+    # 1.06 and a "dividend" of 5.70 the same day, both for WK Kellogg leaving.
+    # Last close 100: the factor says 100 x (1 - 1/1.06) = 5.66 left. One distribution, paid
+    # once, as capital; paying both would add 6% to the day.
+    left = 100.0 * (1.0 - 1.0 / 1.06)
+    hand, result = run_one(
+        {1: [100.0, 100.0, 94.0, 94.0, 94.0, 94.0]},
+        [
+            action(1, 1, DAYS[2], "cash_dividend", cash=5.7),
+            action(2, 1, DAYS[2], "split", ratio=1.06, source="tiingo:adjustment_factor"),
+        ],
+        initial_cash=1000.0,
+    )
+    assert [(s.do, s.notes) for s in hand.panel.actions(2)] == [
+        ("capital", ("factors_as_capital",)),
+        ("skip", ("distributions_stated_twice",)),
+    ]
+    assert len(result.tables["dividend_income"]) == 0
+    assert values(result)[2] == pytest.approx(940.0 + 10 * left)
+    assert hand.panel.total_return[2, 0] == pytest.approx((94.0 + left) / 100.0 - 1.0)
+    assert result.counters["distributions_stated_twice"] == 1
+    assert hand.panel.stats.distributions_stated_twice == 1
+    # An ordinary dividend on the day of a factor is a different payment: both are made.
+    hand, result = run_one(
+        {1: [100.0, 100.0, 93.0, 93.0, 93.0, 93.0]},
+        [
+            action(1, 1, DAYS[2], "cash_dividend", cash=0.5),
+            action(2, 1, DAYS[2], "split", ratio=1.06, source="tiingo:adjustment_factor"),
+        ],
+        initial_cash=1000.0,
+    )
+    assert row(result, "dividend_income")["amount"] == 5.0
+    assert hand.panel.stats.distributions_stated_twice == 0
+
+
+@pytest.mark.parametrize(
+    ("off", "same"), [(0.09, True), (-0.09, True), (0.11, False), (-0.11, False)]
+)
+def test_the_band_for_one_distribution_stated_twice_is_a_tenth(off: float, same: bool) -> None:
+    left = 100.0 * (1.0 - 1.0 / 1.06)
+    cash = left * (1.0 + off)
+    hand, result = run_one(
+        {1: [100.0, 100.0, 94.0, 94.0, 94.0, 94.0]},
+        [
+            action(1, 1, DAYS[2], "cash_dividend", cash=cash),
+            action(2, 1, DAYS[2], "split", ratio=1.06, source="tiingo:adjustment_factor"),
+        ],
+        initial_cash=1000.0,
+    )
+    paid = left if same else left + cash
+    assert hand.panel.total_return[2, 0] == pytest.approx((94.0 + paid) / 100.0 - 1.0)
+    assert hand.panel.stats.distributions_stated_twice == int(same)
+    assert len(result.tables["dividend_income"]) == int(not same)
+
+
+def test_one_factor_stands_for_one_cash_row_and_no_more() -> None:
+    # Two cash rows of the size the factor implies: the factor is one of them.
+    # The other is a second payment and is made.
+    left = 100.0 * (1.0 - 1.0 / 1.06)
+    hand, result = run_one(
+        {1: [100.0, 100.0, 88.0, 88.0, 88.0, 88.0]},
+        [
+            action(1, 1, DAYS[2], "cash_dividend", cash=5.7),
+            action(2, 1, DAYS[2], "return_of_capital", cash=5.6),
+            action(3, 1, DAYS[2], "split", ratio=1.06, source="tiingo:adjustment_factor"),
+        ],
+        initial_cash=1000.0,
+    )
+    assert sorted(s.do for s in hand.panel.actions(2)) == ["capital", "capital", "skip"]
+    assert hand.panel.stats.distributions_stated_twice == 1
+    assert hand.panel.total_return[2, 0] == pytest.approx((88.0 + left + 5.6) / 100.0 - 1.0)
+    assert values(result)[2] == pytest.approx(880.0 + 10 * (left + 5.6))
+
+
+def test_a_factor_under_one_or_with_no_last_close_restates_the_position() -> None:
+    # Under one, shares were consolidated (0.955 new shares for one, as in a
+    # merger into a new parent): there is no value that left to pay out.
+    hand, result = run_one(
+        {1: [95.5, 95.5, 100, 100, 100, 100]},
+        [action(1, 1, DAYS[2], "split", ratio=0.955, source="tiingo:adjustment_factor")],
+        initial_cash=955,
+    )
+    assert float(result.ledger.position("1")) == pytest.approx(9.55)
+    assert values(result) == [955.0] * 6
+    assert result.counters["factors_restated"] == 1
+    assert (hand.panel.stats.factors_restated, hand.panel.stats.factors_as_capital) == (1, 0)
+    # Listed for the manifest: the rule cannot tell a consolidation from a
+    # reverse split with a distribution folded in, so a person must.
+    assert result.factors_restated == [
+        {"date": DAYS[2].isoformat(), "sid": 1, "factor": 0.955, "shares_before": 10.0}
+    ]
+    # No close before the day: nothing to measure what left against.
+    hand = hand_market(
+        DAYS,
+        {1: [None, None, 100, 100, 100, 100], 2: [10] * 6},
+        actions=[action(1, 1, DAYS[2], "split", ratio=1.2, source="tiingo:adjustment_factor")],
+        weights={0: {2: 1.0}},
+    )
+    assert [s.do for s in hand.panel.actions(2)] == ["restate"]
+
+
+# ------------------------------------------------------------ suspect closes, low prices
+
+
+def test_a_suspect_close_is_not_a_mark_and_not_a_price_to_trade_at() -> None:
+    # The third close is one the data layer does not stand behind (14.75 times
+    # the one before, back the next day). The holding keeps its mark, the name
+    # is out of that day's decision, and the next return is 101 over 100.
+    closes = {1: [100, 100, 1475, 101, 101, 101], 2: [10] * 6}
+    hand = hand_market(DAYS, closes, suspect=[(2, 1)], weights={0: {1: 0.5, 2: 0.5}})
+    strategy = Scripted({DAYS[0]: {"buy": {"1": 5}}})
+    result = run_hand(hand, strategy, decide="daily", initial_cash=1000)
+    assert values(result) == [1000, 1000, 1000, 1005, 1005, 1005]
+    assert np.isnan(hand.panel.close[2, 0]) and hand.panel.suspect(2) == (0,)
+    assert hand.panel.total_return[2, 0] == 0.0
+    assert hand.panel.total_return[3, 0] == pytest.approx(0.01)
+    seen = strategy.inputs[DAYS[2]]
+    assert np.isnan(seen["prices"][0]) and seen["target"].tolist() == [0.0, 1.0]
+    assert result.counters["suspect_price_days"] == 1 and result.counters["stale_marks"] == 1
+    assert result.suspect_prices == [
+        {"date": DAYS[2].isoformat(), "sid": 1, "held": True, "index_member": True}
+    ]
+    stats = hand.panel.stats
+    assert (stats.suspect_prices, stats.inconsistent) == (1, 0)  # not checked against it
+    assert hand.panel.reports["suspect_prices"] == [
+        {"date": DAYS[2].isoformat(), "sid": 1, "close": 1475.0}
+    ]
+    # Unmarked, the same close is a 1,375% day and two exceptions.
+    raw = hand_market(DAYS, closes, weights={0: {1: 0.5, 2: 0.5}})
+    assert raw.panel.total_return[2, 0] == pytest.approx(13.75)
+    assert raw.panel.stats.inconsistent == 2
+
+
+def test_a_suspect_close_after_the_exit_does_nothing() -> None:
+    # The store has closes dated after a security's exit, marked suspect.
+    raw, _ = run_one(
+        {1: [100, 100, None, 7, None, None]},
+        [action(1, 1, DAYS[2], "merger_cash", cash=100.0, source="sec:8-K")],
+    )
+    assert raw.panel.total_return[3, 0] == pytest.approx(-0.93)  # unmarked: a price again
+    hand = hand_market(
+        DAYS,
+        {1: [100, 100, None, 7, None, None]},
+        actions=[action(1, 1, DAYS[2], "merger_cash", cash=100.0, source="sec:8-K")],
+        suspect=[(3, 1)],
+    )
+    assert hand.panel.stats.stale_exits == 0 and hand.panel.stats.suspect_prices == 1
+    assert (hand.panel.total_return[3:, 0] == 0.0).all()
+
+
+def test_no_new_position_under_a_dollar_and_one_already_held_can_be_sold() -> None:
+    closes = {1: [100] * 6, 2: [0.5, 0.5, 2.0, 2.0, 0.8, 0.8]}
+    hand = hand_market(DAYS, closes, weights={0: {1: 0.5, 2: 0.5}})
+    script = {
+        DAYS[0]: {"buy": {"1": 1}},
+        DAYS[2]: {"buy": {"2": 10}},
+        DAYS[5]: {"sell": {"2": 10}},
+    }
+    strategy = Scripted(script)
+    result = run_hand(hand, strategy, decide="daily", initial_cash=1000)
+    # Under a dollar and not held: no price is offered, and no target weight.
+    first = strategy.inputs[DAYS[0]]
+    assert np.isnan(first["prices"][1]) and first["target"].tolist() == [1.0, 0.0]
+    # At 2.00 it can be bought. Back under a dollar it is held: priced, and sold.
+    assert strategy.inputs[DAYS[2]]["prices"][1] == 2.0
+    assert strategy.inputs[DAYS[4]]["prices"][1] == 0.8
+    assert result.ledger.position("2") == 0
+    assert result.counters["low_price_names"] == 2  # the first two days
+    assert result.counters["missing_price_names"] == 0
+    # The floor is a setting, and part of the run's identity.
+    free = Scripted({DAYS[0]: {"buy": {"2": 10}}})
+    result = run_hand(hand, free, decide="daily", initial_cash=1000, min_open_price=0.0)
+    assert result.ledger.position("2") == 10 and result.counters["low_price_names"] == 0
+    assert RunConfig().to_json()["min_open_price"] == 1.0
+    with pytest.raises(ValueError, match="min_open_price"):
+        RunConfig(min_open_price=-1.0)
 
 
 def test_a_child_received_on_the_day_it_splits_is_received_after_the_split() -> None:

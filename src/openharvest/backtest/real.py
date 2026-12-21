@@ -7,7 +7,14 @@ full table is too large to load whole) and corporate actions through
 data root or touches the network.
 
 What is still missing for a real run is the real index (M3): until it lands,
-:func:`sources` takes an ``index_membership`` parquet file by path.
+:func:`sources` takes an ``index_membership`` parquet file by path. The panel
+holds the index's members and every security a member can be exchanged into.
+
+Rules a real run depends on, all decided in ``market`` and counted in the
+manifest: a ``suspect_price`` close is never a mark or a price to trade at; a
+vendor ``adjustment_factor`` row is value that left, not a split; a stock
+merger into a security with no price is a cash-out; no new position under
+``RunConfig.min_open_price``.
 
 How an action row is read is decided in one place, ``market.resolve``, under
 ``market.PanelRules``. The one reading a real run may want to change is a
@@ -39,6 +46,7 @@ from ..risk.store import model_dir
 from ..schemas import INDEX_MEMBERSHIP
 from . import panels, stored_risk
 from .market import (
+    SUSPECT_PRICE_SUFFIX,
     BacktestError,
     MarketPanel,
     PanelRules,
@@ -49,6 +57,12 @@ from .market import (
 )
 from .panels import Sources
 from .spec import MarketSpec
+
+# The label a run on the real store carries until the store is complete.
+SURVIVOR_BIASED = (
+    "survivor-biased: the price store is incomplete (securities chosen because they "
+    "still exist), so this run supports no performance claim"
+)
 
 
 def load_market(
@@ -64,8 +78,14 @@ def load_market(
 
     The calendar is every day on which any chosen security has a price.
     Where a security has rows from several sources on one day, ``source``
-    picks one; without it the first source in name order is used and the
-    extra rows are counted in the second return value.
+    picks one; without it a row whose source ends in ``suspect_price`` loses
+    to any that does not, then the first source in name order is used, and
+    the extra rows are counted in the second return value.
+
+    A close kept from a ``suspect_price`` row is not used: the panel carries
+    the security's last mark that day and it cannot be traded
+    (``market.build_panel``). Such a close after the security's exit, of
+    which the store has several, then does nothing at all.
     """
     frame = scan_prices(layout).select("sid", "date", "source", "close")
     if sids is not None:
@@ -76,7 +96,8 @@ def load_market(
         frame = frame.filter(pl.col("date") <= end)
     if source is not None:
         frame = frame.filter(pl.col("source") == source)
-    rows = frame.collect().sort("sid", "date", "source")
+    marked = pl.col("source").str.ends_with(SUSPECT_PRICE_SUFFIX).alias("suspect")
+    rows = frame.collect().with_columns(marked).sort("sid", "date", "suspect", "source")
     if rows.is_empty():
         raise BacktestError("the price store has no rows for the securities and days asked for")
     kept = rows.unique(subset=["sid", "date"], keep="first", maintain_order=True)
@@ -88,9 +109,36 @@ def load_market(
     at_day = np.array([day_of[d] for d in kept["date"].to_list()], dtype=np.int64)
     at_col = np.array([column[s] for s in kept["sid"].to_list()], dtype=np.int64)
     close[at_day, at_col] = kept["close"].to_numpy()
+    suspect = np.zeros(close.shape, dtype=np.bool_)
+    suspect[at_day, at_col] = kept["suspect"].to_numpy()
     actions = load_actions(layout)
-    panel = build_panel(dates, [str(s) for s in ids], close, actions, rules=rules)
+    panel = build_panel(dates, [str(s) for s in ids], close, actions, rules=rules, suspect=suspect)
     return panel, {"price_rows": len(kept), "duplicate_source_rows": len(rows) - len(kept)}
+
+
+def with_acquirers(layout: Layout, members: Sequence[int]) -> list[int]:
+    """``members`` and every security one of them can turn into: the acquirer
+    of a stock merger or the new id of a change of id, and theirs in turn.
+
+    An index member that is exchanged for a security outside the index is
+    still held afterwards, so the panel must carry that security's prices.
+    One with no prices in the store is carried as an empty column and the
+    merger into it becomes a cash-out (``market.resolve``).
+    """
+    rows = load_actions(layout).filter(
+        pl.col("kind").is_in(["merger_stock", "ticker_change"]) & pl.col("other_sid").is_not_null()
+    )
+    into: dict[int, set[int]] = {}
+    for sid, other in rows.select("sid", "other_sid").iter_rows():
+        into.setdefault(int(sid), set()).add(int(other))
+    seen = {int(s) for s in members}
+    todo = list(seen)
+    while todo:
+        for other in into.get(todo.pop(), ()):
+            if other not in seen:
+                seen.add(other)
+                todo.append(other)
+    return sorted(seen)
 
 
 def read_static_risk(path: Path, panel: MarketPanel) -> StaticRisk:
@@ -115,7 +163,7 @@ def _risk_folder(market: MarketSpec) -> Path | None:
     if "risk_folder" in options:
         return Path(options["risk_folder"])
     if "risk_model" in options:
-        return model_dir(_layout(market).root / "risk", str(options["risk_model"]))
+        return model_dir(_layout(market).root, str(options["risk_model"]))
     return None
 
 
@@ -170,6 +218,11 @@ def sources(market: MarketSpec) -> Sources:
       ``dividends_per`` (see the module note).
     - ``start``, ``end`` (ISO dates), ``source`` and ``index`` (the index
       name, when the file holds several).
+    - ``store_complete``: true only when the store is known to hold every
+      security that was ever a candidate for the index, the ones that died
+      included. Anything else and the sources carry ``evidence_caveat``
+      (:data:`SURVIVOR_BIASED`), which the run manifest repeats and the
+      command prints.
     """
     options: dict[str, Any] = market.options
     risk_folder = _risk_folder(market)
@@ -183,7 +236,7 @@ def sources(market: MarketSpec) -> Sources:
     start, end = options.get("start"), options.get("end")
     panel, counts = load_market(
         layout,
-        sids=membership["sid"].unique().to_list(),
+        sids=with_acquirers(layout, membership["sid"].unique().to_list()),
         start=date.fromisoformat(start) if start else None,
         end=date.fromisoformat(end) if end else None,
         source=options.get("source"),
@@ -202,5 +255,7 @@ def sources(market: MarketSpec) -> Sources:
         risk = read_static_risk(Path(options["risk"]), panel)
     info = panels.describe(panel, index, "real")
     info["prices"] = counts
+    info["securities_outside_the_index"] = len(panel.symbols) - membership["sid"].n_unique()
     info["version"] = data_version(market)
+    info["evidence_caveat"] = None if options.get("store_complete") is True else SURVIVOR_BIASED
     return Sources(panel, index, risk, info)

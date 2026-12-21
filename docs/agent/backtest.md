@@ -97,8 +97,10 @@ parent, the golden file `tests/study_golden.json`). Shared fixtures:
   ledger calls; if it needs a number that is not on the step, put it on the
   step.
 - **A day's steps are ordered across securities** (`market._ordered`):
-  receipts (spin-off, exchange) go after every other step, so shares
-  received do not take the received security's own split or dividend. A
+  exchanging securities first (targets before their acquirers), so a target's
+  holders take the acquirer's split and dividend of that day; then the
+  rest; spin-off receipts last, so a child received does not take its own
+  split or dividend. A
   flagged distribution on a security that also has a spin-off that day and
   is itself received by another holder that day is not handled; the value
   check would stop the run.
@@ -131,7 +133,22 @@ parent, the golden file `tests/study_golden.json`). Shared fixtures:
   full hashes out of fixtures and docs (run ids are 12 hex digits).
 - **A checkpoint is a pickle** of `State` and the optimizer behind a
   checksum and an identity header. It is ignored, with a note, when either
-  does not match.
+  does not match. `CHECKPOINT_VERSION` is 3 since the state gained
+  `cashed_out`, `suspect_prices` and `factors_restated`; an older
+  checkpoint is not used and the note says "written by another version of
+  the code", not "damaged".
+- **A decision's names are counted once.** `_prices` and `_risk` take
+  `count=False` when a delayed list is filled (`fill_lag = 1`).
+- **`min_open_price` is in `RunConfig`** (default 1.0), so it is in every
+  run id. Adding it re-keyed `tests/study_golden.json`: 8 runs, 240 fields
+  unchanged, ids only.
+- **Source suffixes are the data layer's vocabulary**, matched in
+  `market.py` by suffix: `suspect_distribution`, `suspect_price`,
+  `adjustment_factor`, `distribution_confirmed`, `confirmed_special`. A new
+  one there needs a rule here.
+- **`build_panel(..., suspect=)`** takes the suspect (day, security) pairs;
+  `real.load_market` supplies them. A caller that builds a panel from a
+  price frame itself must pass them or the closes are used.
 
 ## Measured
 
@@ -188,11 +205,56 @@ caught only by the golden file; it now has a worked example of its own.
 
 ## Gaps and what the next stream needs
 
-- **No backtest on real data yet.** The adapter, the stored risk model and
-  the checks are in place and tested on invented stores. The real index (M3)
-  does not exist. The check of closes against action rows finds 189
-  unexplained large moves in the stored prices, most of them in three
-  securities; they need resolving in the data stream first.
+- **One smoke run on real data, 2026-12-20, and no result.** Folder
+  `data/runs/smoke_2026-12-20_survivor_biased_not_a_result/`; counters and
+  what broke are in `../backtest.md` ("A smoke run"). The script was a
+  scratch file: `real.sources` with an `index_membership` parquet built
+  from the top 250 stored common stocks, `risk_model="fundamental"`, then
+  `run.execute` per strategy. The real index (M3) does not exist and the
+  store is 483 survivors until 2027-01-01.
+- **Requests for the data package** from that run and the fixture work:
+  1. Acquirer prices for stock mergers whose acquirer has an id and no
+     usable price: 7 in the store (2 in the smoke window). Six acquirers
+     have no price rows at all (170160500, 90183200, 189526200, 73271700,
+     71507200, 179204400). The seventh is a continuation the data layer
+     should carry: 133994700 merges into 81382800 on 2019-12-05 and
+     81382800's own prices stop on 2019-12-04, the day before its ticker
+     changed with the merger; the company trades on. Its holders are closed
+     out by the stale rule and the target's are cashed out. Until then each
+     is a taxable cash-out (`docs/tax-rules.md`).
+  2. `tiingo:adjustment_factor` rows that are true share restatements
+     should be typed as such: candidates by size and date are five rows
+     with factors 1.265 (3610400, 2001-02-27, a merger exchange ratio),
+     1.11 (88218400, 2001), 1.4925 (88461400, 2003), 2.2637 (149090600,
+     2010) and 1.395 (187407100, 2022), to verify against filings. The
+     backtester pays them as capital, which keeps the value and gets the
+     share count wrong.
+  3. Split the factor row of 77384000 on 2026-06-29 (0.9535) into a
+     `split` of 0.5 and the distribution. As stored the holder has 1.907
+     times the real share count and the risk panel's market value is twice
+     too large for 17 days.
+  4. A factor row and a cash row for one distribution on one day (5 in the
+     store) should be one row. The backtester and the risk panel each skip
+     the cash by a 10% match.
+  5. The 64 security-days `check_actions` still lists (`panel_reports.json`
+     in the run folder).
+- **Stand-in risk rows are split by cause** in the counters
+  (`risk_rows_filled_not_yet_priced`, `_after_last_price`, `_never_priced`,
+  `_while_priced`). Only the last can matter to a trade; in the smoke run
+  it is 73, all one delisted security between scattered quotes.
+- **`evidence_caveat`** is the manifest field (also in `sources`) that says
+  what a run may be used for: null for a synthetic market, the sentence
+  `real.SURVIVOR_BIASED` for a real market unless its options carry
+  `store_complete: true`. The command prints it first. The API and the
+  workbench should read this field and show it wherever a number from the
+  run is shown; nothing else marks a real run as not a result.
+- **`min_open_price` stays 1.0** (decided by the lead). The M3 index must
+  apply the same floor when it is rebuilt, or a tracker cannot hold what
+  the index holds.
+- **`factors_restated` in the manifest** lists every vendor factor applied
+  to a held share count. Read each: one of the two in the store is wrong.
+- **Not exercised on real data**: a suspect close on a held name, the price
+  floor, a receipt with no price. Fixture tests only.
 - **`DAILY` and `TAX_YEAR` are in `schemas.BACKTEST_TABLES`, not in
   `schemas.TABLES`**, because `tests/test_schemas.py` (the lead's) wants a
   worked example for every table in `TABLES`. They are in the generated

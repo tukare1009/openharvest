@@ -92,6 +92,42 @@ replacement shares, and their holding period includes that of the shares sold.
 - **Dividends are not classified** as qualified or ordinary (see above).
 - **No state taxes, no alternative minimum tax, no foreign securities.**
 
+Two more are the backtester's, made where the price store has no row or no
+price for what really happened. The ledger books what it is told; the
+simplification is in what the backtester tells it (`docs/backtest.md`).
+
+- **A vendor price factor above 1 is booked as a return of capital.** Where
+  the price vendor adjusted its series for value that left a share (a
+  spin-off or a distribution in kind with no row of its own), the holder is
+  paid `last close x (1 - 1/factor)` in cash per share and basis falls by
+  it. Wealth is exact at the vendor's valuation. The tax is not what
+  happened, and the bias has two directions. Later: the real holder received
+  shares with a share of the old basis and their own later gain or loss, and
+  here that company's subsequent gain is never taxed and its loss never
+  harvested (deferral, and one name fewer to harvest). Sooner: on a lot whose
+  basis is below the amount, the excess is a gain recognized that day, which
+  a tax-free spin-off (IRC §355) would not have recognized. The amount is
+  not income, so no dividend tax is charged on it; where the real
+  distribution was taxable as a dividend, tax is understated. Not extended
+  to factors under 1, which restate the share count instead (and are listed
+  in the run manifest, since some are wrong: `docs/backtest.md`). 35 such
+  rows on the stored panel of 459 stocks. To verify case by case against
+  filings before any after-tax result is quoted.
+- **A stock merger into an acquirer with no stored prices is booked as a
+  sale.** The holder is cashed out at `ratio x stated price + cash`, or at
+  the target's last close when no price is stated, and every lot realizes
+  its gain or loss that day. The real exchange was in most cases a
+  reorganization with no gain or loss recognized (IRC §354, §358, as the
+  stock-merger row above), though an exchange into a foreign acquirer can
+  be taxable (IRC §367(a); to verify per deal). Direction of bias: gains
+  are taxed years early for every strategy alike, which lowers after-tax
+  growth for all of them and understates the benefit of deferral; a loss
+  realized this way is a harvest no strategy chose and the never-sell
+  baseline gets it too, which narrows the measured gap between harvesting
+  and not. Each is counted and listed in the manifest
+  (`mergers_cashed_out`); 7 on the stored panel. It ends when the data
+  layer carries the acquirers' prices.
+
 ## Turning results into tax
 
 Two conventions, because the choice drives measured tax alpha:

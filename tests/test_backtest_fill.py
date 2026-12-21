@@ -148,3 +148,15 @@ def test_every_strategy_runs_with_a_lag_and_every_check_holds(strategy: str) -> 
     assert excess == pytest.approx(base, abs=0.15 if strategy == "threshold" else 0.03)
     # The withdrawal leaves cash negative for the one day it takes to fill the sales.
     assert late.counters["negative_cash_days"] <= 1 + now.counters["negative_cash_days"]
+
+
+def test_names_left_out_of_a_decision_are_counted_once_when_the_fill_is_a_day_late() -> None:
+    # Security 2 has no price on the third day; security 3 is under a dollar
+    # on the first two. Counted at the decision, not again at the fill.
+    closes = {1: [10] * 6, 2: [20, 20, None, 22, 22, 22], 3: [0.5, 0.5, 2, 2, 2, 2]}
+    counts = []
+    for lag in (0, 1):
+        hand = hand_market(DAYS, closes, weights={0: {1: 0.5, 2: 0.3, 3: 0.2}})
+        result = run_hand(hand, Scripted({}), decide="daily", fill_lag=lag, initial_cash=1000)
+        counts.append((result.counters["missing_price_names"], result.counters["low_price_names"]))
+    assert counts == [(1, 2), (1, 2)]

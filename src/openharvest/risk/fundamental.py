@@ -47,7 +47,7 @@ from .stats import (
     subtract_psd,
 )
 
-STATE_VERSION = 2
+STATE_VERSION = 3  # 3: the company-value ring (size_ring)
 PRICE_STYLES = ("size", "beta", "momentum", "resvol")
 # Styles a stock without a market cap can still be scored on, from its prices.
 FROM_PRICES = ("beta", "momentum", "resvol")
@@ -160,7 +160,7 @@ _PER_STOCK = (
     "first_day",
 )
 _PER_STOCK_NAN = ("prev_cap", "prev_svar")
-_STOCK_AXIS_1 = ("ring", "cap_ring")
+_STOCK_AXIS_1 = ("ring", "cap_ring", "size_ring")
 
 
 def new_state(panel: Panel, params: FundamentalParams) -> State:
@@ -182,6 +182,7 @@ def new_state(panel: Panel, params: FundamentalParams) -> State:
         a[name] = np.full(n, np.nan)
     a["ring"] = np.full((params.momentum_window, n), np.nan)  # log returns, held ones out
     a["cap_ring"] = np.full((params.momentum_window, n), np.nan)
+    a["size_ring"] = np.full((params.momentum_window, n), np.nan)  # the company value used
     a["day_ring"] = np.zeros(params.momentum_window)  # date ordinals; 0 is "no day"
     a["prev_x"] = np.zeros((n, k))
     a["fv_s"] = np.zeros((lv + 1, k, k))
@@ -207,6 +208,7 @@ def expected_shapes(state: State) -> dict[str, tuple[int, ...]]:
     out.update(
         ring=(w, n),
         cap_ring=(w, n),
+        size_ring=(w, n),
         day_ring=(w,),
         prev_x=(n, k),
         fv_s=(lv + 1, k, k),
@@ -295,7 +297,8 @@ def check_history(state: State, panel: Panel, *, rtol: float = 1e-8) -> int:
 
     ``panel`` must be on the state's stock axis and must contain the state's
     last day. Over the days they share (up to the trailing window the state
-    keeps) the calendar, the returns and the caps must agree; otherwise the
+    keeps) the calendar, the returns, the caps and the company values (what
+    ``size`` and the value ratios were computed from) must agree; otherwise the
     state would carry on from numbers that no longer exist. A security the
     state has never seen data for must have none on or before the state's
     last day. Raises :class:`HistoryMismatch` naming the cause. Returns the
@@ -339,6 +342,11 @@ def check_history(state: State, panel: Panel, *, rtol: float = 1e-8) -> int:
     for what, mine_a, theirs_a in (
         ("returns", a["ring"][rows_ring], logret),
         ("market caps", a["cap_ring"][rows_ring], part.cap),
+        (
+            "company values",
+            a["size_ring"][rows_ring],
+            part.cap if part.size_cap is None else part.size_cap,
+        ),
     ):
         # The first row of a panel has no return of its own.
         skip = 1 if what == "returns" and rows_panel[0] == 0 else 0
@@ -414,6 +422,8 @@ def _descriptors(state: State, panel: Panel, screened: Floats, logret: Floats) -
     momentum[(cn[hi] - cn[lo]) < p.momentum_min_obs] = np.nan
     a["ring"] = lr[-window:].copy()
     a["cap_ring"] = np.concatenate([a["cap_ring"], cap], axis=0)[-window:].copy()
+    company = cap if panel.size_cap is None else panel.size_cap
+    a["size_ring"] = np.concatenate([a["size_ring"], company], axis=0)[-window:].copy()
     days = np.array([d.toordinal() for d in panel.dates], dtype=np.float64)
     a["day_ring"] = np.concatenate([a["day_ring"], days])[-window:].copy()
 
@@ -450,8 +460,11 @@ def _descriptors(state: State, panel: Panel, screened: Floats, logret: Floats) -
         beta[t] = np.where(ok, b, np.nan)
         resvol[t] = np.where(ok, np.sqrt(np.maximum(rv2, 0.0)), np.nan)
         cap_prev = cap[t]
+    # Size is the company's: a small class of a large company is a large company.
+    whole = cap if panel.size_cap is None else panel.size_cap
     with np.errstate(invalid="ignore", divide="ignore"):
-        size = np.where(cap > 0, np.log(np.where(cap > 0, cap, 1.0)), np.nan)
+        sized = (cap > 0) & (whole > 0)
+        size = np.where(sized, np.log(np.where(sized, whole, 1.0)), np.nan)
     return {"size": size, "beta": beta, "momentum": momentum, "resvol": resvol}
 
 

@@ -355,6 +355,22 @@ def test_revised_history_is_refused(sim, state_folder):
     cap = p.cap.copy()
     cap[100:, 9] *= 2.0  # a share count restated
     refused(p.with_arrays(cap=cap).rows(20, 300), state_folder, "history revised: .* market caps")
+    # The company's value alone (a sibling class's count restated): the weights
+    # and the returns are as they were, the size style is not.
+    company = p.cap.copy()
+    company[160:280, 9] *= 2.0  # the last 120 days the state has seen
+    refused(
+        p.with_arrays(size_cap=company).rows(20, 300),
+        state_folder,
+        "history revised: 120 company values .*first: security",
+    )
+    # The same values the state was fitted on are not a revision.
+    assert (
+        pipeline.update_store(
+            p.with_arrays(size_cap=p.cap.copy()).rows(20, 300), state_folder, FAST
+        )["days_added"]
+        == 20
+    )
 
 
 def test_a_gap_or_a_different_calendar_is_refused(sim, state_folder):

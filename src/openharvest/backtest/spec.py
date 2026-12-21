@@ -151,11 +151,17 @@ class RunConfig:
     # Stop the run when a held security or an index member has a distribution
     # the data builder flagged as suspect, instead of neutralising the day.
     refuse_flagged: bool = False
+    # No new position in a security whose close is under this many dollars: a
+    # cent is a large return there and the quotes are the least reliable in
+    # the store. A position already held is kept and can be sold. 0 for none.
+    min_open_price: float = 1.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "initial_cash", _f(self.initial_cash))
         if self.fill_lag not in (0, 1) or self.min_trade < 0:
             raise ValueError("fill_lag must be 0 or 1 and min_trade must not be negative")
+        if self.min_open_price < 0:
+            raise ValueError("min_open_price must not be negative")
         object.__setattr__(self, "cost_rate", _f(self.cost_rate))
         object.__setattr__(self, "flows", tuple(self.flows))
         object.__setattr__(self, "recurring", tuple(self.recurring))
@@ -199,6 +205,7 @@ class RunConfig:
             "min_trade": self.min_trade,
             "fill_lag": self.fill_lag,
             "refuse_flagged": self.refuse_flagged,
+            "min_open_price": self.min_open_price,
         }
 
     @classmethod

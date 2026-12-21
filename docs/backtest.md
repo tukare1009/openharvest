@@ -173,6 +173,33 @@ Order on one security-day, and what each amount means:
    The engine converts to the ledger's own argument. A ratio that cannot be
    a multiplier (not finite, outside 0.0001 to 10,000, or for a stock
    dividend not above 1 and at most 3) stops the build with the row.
+   A `split` row whose source ends in `adjustment_factor` is **not a
+   split**: it is the price vendor's factor for value that left the share as
+   something other than a cash dividend (a spin-off with no row of its own,
+   a distribution in kind). Shares do not multiply. With a factor `f` above
+   1 and a last close `p`, the holder is paid `p x (1 - 1/f)` per share as a
+   return of capital: the cash a holder would have had by selling what was
+   distributed at the value the vendor gave it. Basis falls by it, and a
+   gain is recognized only past zero basis (`factors_as_capital`). A factor
+   below 1, or one with no last close to value it against, is applied to
+   the share count as the vendor's own series does (`factors_restated`),
+   and every such row applied to a held position is listed in the manifest
+   (`factors_restated`: date, security, factor, shares before), because the
+   rule is right for some and wrong for others and code cannot tell which.
+   Of the two in the store, 83344400 on 2016-09-06 (0.955) is a true
+   consolidation. **77384000 on 2026-06-29 (0.9535) is known wrong**: it is
+   a one-for-two reverse split times a distribution, so the holder is left
+   with 0.9535 shares per share where the real holder has 0.5, 1.907 times
+   too many. The account's value is right that day and after (the vendor's
+   factor is what makes its series continuous, and the price is the real
+   one), so returns and tracking are unaffected; the share count, the
+   per-share basis and anything read per share are wrong, and what the real
+   holder received in the distribution is carried as extra shares of the
+   parent. It ends when the data layer splits the row
+   (`docs/agent/backtest.md`). A
+   cash row the same day within 10% of what a factor paid is the same
+   distribution stated twice and is not paid again
+   (`distributions_stated_twice`).
 2. **Cash distributions** (dividend, return of capital), **per share held
    after the restatements**. A dividend with a split's ex-date is quoted by
    the vendors per share as it trades that day, after the split. The other
@@ -195,14 +222,22 @@ Order on one security-day, and what each amount means:
    paid first, on the shares held coming in.
 5. **A flagged distribution**, last (see below).
 
-Shares received in a merger or spin-off are received **after** the received
+Shares received in a spin-off are received **after** the received
 security's own steps that day: its close is after its split and ex its
-dividend, so the new holder gets neither.
+dividend, so the new holder gets neither. Shares received in a **stock
+merger or a change of id** are received **before** the acquirer's own steps:
+a target's last day is the day before the exit row, so its holders own the
+acquirer through that day and take its split and its dividend. The receipt
+is valued at the acquirer's close restated by its splits that day plus what
+it pays that day, and the exchanging securities' steps are ordered first
+(targets before acquirers, `market._ordered`).
 
 | Case | Rule | Counter |
 |---|---|---|
 | Stock merger, acquirer has no close that day | The shares are valued at the acquirer's last close; failing that at `other_price`; failing that the holding keeps the value it had (the target's last close less the cash paid), until the acquirer trades. | `receipts_at_last_close`, `receipts_valued_by_carry` |
-| Merger or spin-off into a security the market does not carry | Stock merger: paid out in cash at `ratio x other_price + cash`, or the last close when no price is given. Spin-off: skipped. | `actions_other_missing` |
+| Merger or spin-off into a security the market does not carry | Stock merger: paid out in cash at `ratio x other_price + cash`, or the last close when no price is given. Spin-off: skipped. | `actions_other_missing`, `mergers_cashed_out` |
+| Stock merger into a security the market carries but that has no close on or after the day (a foreign acquirer with no stored prices) | The same cash-out, listed with the acquirer's id in the manifest (`mergers_cashed_out`: date, security, acquirer, shares, value). **This realizes a gain or loss the real deal may not have**: a share-for-share exchange is usually not a sale. It is the stated cost of not having the acquirer's prices. | `mergers_cashed_out` |
+| A close whose source ends in `suspect_price` | Not a price. The security keeps its last mark, earns no return that day or into the next close from it, and may not be traded that day; the index treats it the same way. Listed in the manifest (`suspect_prices`) when held or an index member. A suspect row after the security's exit is counted in the panel statistics only. | `suspect_prices` (panel), `suspect_price_days`, `stale_marks` |
 | Spin-off with no basis allocation | Basis is split by the values above: `ratio x child value` against the parent's close. | `spin_offs_allocated_by_value` |
 | Ticker change | With no new id: ignored (the id is the identity). Naming another id: the lots move to it with basis, dates and open wash-sale windows intact. If the new id is already in use in the ledger (held, or a loss on it still inside its window) the change is booked as a one-for-one stock exchange instead: basis and holding period carry, and the shares are not replacement shares for that loss. | `ticker_changes_ignored`, `id_changes_as_exchange` |
 | A security stops pricing with no exit row | After 20 trading days without a price (`stale_days`) it is closed at its last price, for the account and the index, as a delisting with source `derived:stale_price`. Until then it is held at its last mark. | `stale_marks`, `stale_exits` |
@@ -241,7 +276,9 @@ closes and the raw table, run when a panel is built:
 
 - a close, restated by that day's split ratios, outside 0.6 to 1.7 times the
   last close (a halving with no split row, a split row with no halving);
-- a cash amount above a quarter of the last close that is not flagged;
+- a cash amount above a quarter of the last close that is not flagged and
+  not confirmed (a source ending in `distribution_confirmed` or
+  `confirmed_special` has been checked against a filing);
 - an exit value outside the same band around the last close.
 
 Exceptions do not stop anything. They are counted (`inconsistent` in the
@@ -265,6 +302,8 @@ Each rule has a counter in the manifest and a test.
 | A position whose security has never had a price | Its first mark is taken as it is; the value check cannot explain it by a return. | `first_marks`, `unmarked` |
 | A tax year settled while a wash-sale window is still open | Settled on what is known that day. | `tax_years_settled_early` |
 | No index member has a price | The decision is skipped. | `decisions_skipped` |
+| A name not held whose close is under `min_open_price` (1 USD by default, a run setting; 0 switches it off) | It is passed as not tradable for that decision: no new position. A name already held stays and can be sold. The index must apply the same rule when it is rebuilt, or the account cannot follow it. | `low_price_names` |
+| A close under 0.10 USD | Nothing special: a holder's return out of a 4-cent close is what he earned, and the account books it. The risk panel does not form that return (`docs/risk-model.md`), because it estimates from returns and a cent is a quarter of that price; the account is not estimating anything. The price floor above keeps new money out. | none |
 | Every index member is written off on one day | The index has no level after that. Building it stops with the day. | an error |
 
 A trade list the ledger cannot book (an unaffordable purchase, more shares
@@ -448,22 +487,96 @@ A stored model (`backtest/stored_risk.py`) must cover the market's calendar:
 a market day inside the model's span with no forecast is refused. Rows are
 matched by security id.
 
-The adapter's checks have been run over the stored prices as they stand (262
-securities, 6,782 days, 15,893 action rows, no trades simulated):
+The panel holds the index's members and every security a member can be
+exchanged into (`real.with_acquirers`), so a stock merger has something to
+pay. The adapter applies the data layer's marks: where a security-day has
+rows from several sources the non-suspect one is used, a `suspect_price`
+close is masked, and exits come from the filings as the action table gives
+them.
+
+### A smoke run, 2026-12-20: pipeline counters only
+
+**Survivor-biased, not a result.** The store has 483 priced securities,
+every one chosen because it existed in 2026 or was fetched for a reason;
+the index is a stand-in (the 250 largest stored common stocks by close
+times shares, rebuilt each quarter end, close at least 1 USD). Nothing
+about returns, tracking or tax from this run means anything and none is
+reported here. The run exists to show that the pipeline finishes and to
+count what the rules did. Output:
+`data/runs/smoke_2026-12-20_survivor_biased_not_a_result/` (2.4 MB, with a
+README saying the same).
+
+2019-01-02 to 2026-12-18, 2,003 trading days, 302 securities (2 of them
+outside the index: acquirers), 32 rebuilds, weekly decisions, 5 bp cost, the
+stored `fundamental` risk model a day late.
+
+Panel, once for all four runs:
 
 | | Count |
 |---|---|
-| Split and cash dividend on one security-day | 6 |
-| of which the day's return depends on the reading | 3, by at most 0.46% |
-| of which over the 2% reporting band | 0 |
-| Flagged distributions, all neutralised | 44 (35 of them a price move over 10%) |
-| Securities that stop pricing with no exit row (closed by the stale rule) | 22, beside 33 delisting rows |
-| Price moves outside 0.6 to 1.7 with no row that explains them | 189 security-days in 32 securities; 118 of them in three |
+| Action rows in the window on panel securities | 7,012 |
+| Flagged distributions, neutralised | 1 |
+| Price factors paid as a return of capital / applied to shares | 15 / 1 |
+| Distributions stated twice | 1 |
+| Stock mergers cashed out (acquirer has no stored prices) | 2 |
+| Suspect closes masked | 4, all after the security's exit; none held |
+| Securities that stop pricing with no exit row | 1 |
+| Split and cash on one day whose readings differ over 2% | 1 (a reverse split with a 26.97 cash distribution, 2019-06-03, 59% apart) |
+| Price moves the action table does not explain | 64 security-days; 53 are one failed bank's sub-dollar quotes after March 2023 |
 
-The last row is the reason not to trust a real run yet. Each of those days
-is a return of -40% or worse, or +70% or better, that the account and the
-index would both take as real. They need looking at in the data stream
-before real results mean anything.
+Runs (repeated on 2026-12-21 after the review fixes): all four finished,
+every conservation check passed, no warnings. Each manifest carries
+`evidence_caveat`.
+
+| | index_tracker | no_harvest | threshold | tax_aware |
+|---|---|---|---|---|
+| seconds | 5.7 | 5.5 | 6.6 | 21.3 |
+| decisions (forced) | 442 (6) | 443 (7) | 443 (7) | 443 (7) |
+| trade list status | ok 442 | ok 443 | ok 443 | ok 443 |
+| actions applied / on names not held | 6,399 / 613 | 6,390 / 622 | 6,408 / 604 | 6,283 / 729 |
+| factors as capital / restated / stated twice | 12 / 1 / 1 | 12 / 1 / 1 | 12 / 1 / 1 | 13 / 1 / 1 |
+| mergers cashed out while held | 1 | 1 | 1 | 1 |
+| flagged day neutralised while held | 1 | 1 | 1 | 1 |
+| stand-in forecast rows, all panel columns, summed over decisions | 6,956 | 6,970 | 6,970 | 6,970 |
+| of those: first close after the forecast day | 2,065 | 2,066 | 2,066 | 2,066 |
+| last close before it | 3,934 | 3,945 | 3,945 | 3,945 |
+| no close in the panel (the two acquirers) | 884 | 886 | 886 | 886 |
+| closes on both sides | 73 | 73 | 73 | 73 |
+| held outside the index (name-decisions) | 131 | 130 | 2,759 | 2,189 |
+| suspect closes on held names, low-price names, stale marks | 0 | 0 | 0 | 0 |
+
+(`tax_aware` differs from the first run of 2026-12-20 in three counters
+because the risk model was refitted in between and its trades changed; the
+other three have the counters they had.)
+
+What it shows, and what broke:
+
+- **The first attempt failed at once**: the adapter looked for the stored
+  risk model one folder too deep. Fixed, with a test. Nothing else stopped.
+- **One cash-out is booked as a sale in every run** (a 2021 acquisition by a
+  foreign company whose shares are not stored; about 2,170 USD of a 1 M
+  account). The other (2020) was not held on the day. See the limit above.
+- **Stand-in forecast rows are columns of the panel that have no price on
+  the forecast day**, not index members the model is missing. The risk
+  store is asked for all 302 columns at each decision and makes up a row
+  for each it does not hold: 6,970 over 443 decisions, 15.7 a decision. By
+  cause (`risk_rows_filled_*` in the manifest): 2,066 not listed yet, 3,945
+  after the last close, 886 the two acquirers with no prices at all, and 73
+  with closes on both sides, every one of them a failed bank
+  (71973900) between its scattered quotes after delisting, with no close on
+  the forecast day itself. No security with a close on the forecast day
+  lacked a forecast, and none of these rows can reach a trade list.
+- **One price factor was applied to a held share count** (77384000,
+  2026-06-29, 0.9535, about 39 shares in each run), which is the known
+  wrong case under "Corporate actions". Value is unaffected; the share
+  count after it is 1.907 times too high.
+- **64 unexplained price moves remain**, against 189 before the data fix on
+  a smaller panel. Most are a delisted bank quoted under a dollar. A real
+  index would not hold it there; the stand-in does not either after its
+  rebuild, but the moves are in the panel.
+- **Rules that did not fire**: no suspect close on a held name, no name
+  under the price floor at a decision, no receipt without a price. They are
+  covered by the fixture tests only.
 
 ## How it is tested
 
@@ -723,10 +836,16 @@ outside this package. The other three strategies never held.
 
 ## Limits
 
-- Synthetic market only so far. The real adapter is tested on invented
-  stores and its checks have been run over the real prices (above), but no
-  backtest has been run on real data: the real index (M3) does not exist,
-  and the unexplained price moves need resolving first.
+- Synthetic markets, and one smoke run on real data that is a pipeline
+  check and nothing more (above). A run on a real market carries
+  `evidence_caveat` in its manifest and its sources, and the command prints
+  it first, unless the market's options declare `store_complete`. The real index (M3) does not exist and
+  the stored universe is survivors only until the backfill resumes.
+- A stock merger into a security with no stored prices is a taxable
+  cash-out here, which the real exchange usually is not (7 in the store;
+  direction of bias in `docs/tax-rules.md`). A vendor price
+  factor is paid as cash at the vendor's valuation; the real holder
+  received shares of something.
 - One account, one currency, long only, no margin interest, no borrowing
   cost on negative cash.
 - Same-close fills by default (a mild look-ahead, above); `fill_lag=1` is

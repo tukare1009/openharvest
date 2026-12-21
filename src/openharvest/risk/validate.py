@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from ..data import shares as share_data
 from ..data.atomic import write_json, write_text
 from ..data.backfill import current_prices_dir
 from ..data.paths import REPO_ROOT, Layout
@@ -38,7 +39,7 @@ from .evaluate import FAMILIES, FAMILY_NOTES, PanelModel, Truth, walk_forward
 from .fundamental import FundamentalParams, fit
 from .panel import Panel, from_market
 from .portfolios import subset
-from .realdata import build_panel, load_inputs
+from .realdata import SHARE_BASIS, Inputs, build_panel, load_inputs, share_panel
 from .simulate import SimMarket, SimSpec, simulate
 from .stats import TRADING_DAYS, Bools, Ints, screen_returns
 from .store import TABLES, RiskStore, StateMismatch, model_dir
@@ -359,6 +360,98 @@ def _mismatches(panel: Panel, scratch: Path) -> dict[str, str]:
     return out
 
 
+def share_reader_check(inputs: Inputs, panel: Panel, days: int = 40) -> dict[str, object]:
+    """The panel's share counts against ``data.shares.counts_on``, the reader of
+    record, on ``days`` days spread over the panel plus its first and last.
+
+    Every security of the panel is compared on each day: ``value_shares``,
+    ``company_shares``, the basis and the period end of the count.
+    """
+    splits = share_data.split_rows(inputs.actions)
+    began = time.perf_counter()
+    built = share_panel(inputs.share_count, splits, panel.dates, panel.sids)
+    seconds = time.perf_counter() - began
+    picks = sorted({int(i) for i in np.linspace(0, panel.n_days - 1, days + 2)})
+    differing = cells = 0
+    began = time.perf_counter()
+    for i in picks:
+        got = share_data.counts_on(inputs.share_count, panel.dates[i], splits)
+        ids = got["sid"].to_numpy().astype(np.int64)
+        at = np.searchsorted(panel.sids, ids)
+        ok = (at < panel.n_stocks) & (panel.sids[np.minimum(at, panel.n_stocks - 1)] == ids)
+        at = at[ok]
+        want = {
+            "value": np.full(panel.n_stocks, np.nan),
+            "company": np.full(panel.n_stocks, np.nan),
+            "counted": np.full(panel.n_stocks, np.nan),
+        }
+        basis = np.zeros(panel.n_stocks, dtype=np.int8)
+        for name, column in (("value", "value_shares"), ("company", "company_shares")):
+            x = got[column].fill_null(np.nan).to_numpy()[ok]
+            want[name][at] = np.where(x > 0, x, np.nan)
+        want["counted"][at] = [d.toordinal() for d in got.filter(pl.Series(ok))["period_end"]]
+        basis[at] = [SHARE_BASIS.index(b) for b in got.filter(pl.Series(ok))["basis"]]
+        same = basis == built.basis[i]
+        for name, have in (
+            ("value", built.value[i]),
+            ("company", built.company[i]),
+            ("counted", built.counted[i]),
+        ):
+            same &= np.isclose(have, want[name], rtol=1e-12, atol=0.0, equal_nan=True)
+        differing += int((~same).sum())
+        cells += panel.n_stocks
+    return {
+        "days_compared": len(picks),
+        "security_days_compared": cells,
+        "differing": differing,
+        "panel_seconds": seconds,
+        "reader_seconds_per_day": (time.perf_counter() - began) / max(len(picks), 1),
+        "evaluation_points": built.points,
+    }
+
+
+def backtest_return_check(layout: Layout, panel: Panel) -> dict[str, object]:
+    """The panel's returns against the backtester's, stock-day by stock-day.
+
+    The two read the same price and action rows through different code
+    (``realdata.build_panel`` and ``backtest.market.resolve``), and a risk
+    forecast is only about the account if they agree on what a holder earned.
+    Every return the panel formed is compared. The one stated difference: a
+    day the data layer flagged ``suspect_distribution`` is zero in the
+    backtester (it neutralises the day) and held out here.
+    """
+    from ..backtest import real  # the backtester reads risk stores: import late
+
+    ids = real.with_acquirers(layout, [int(s) for s in panel.sids])
+    market, _ = real.load_market(layout, sids=ids, start=panel.dates[0], end=panel.dates[-1])
+    row = {d: i for i, d in enumerate(market.dates)}
+    col = {s: i for i, s in enumerate(market.symbols)}
+    rows = np.array([row.get(d, -1) for d in panel.dates])
+    cols = np.array([col[str(int(s))] for s in panel.sids])
+    theirs = np.full(panel.ret.shape, np.nan)
+    theirs[rows >= 0] = market.total_return[np.ix_(rows[rows >= 0], cols)]
+    formed = np.isfinite(panel.ret)
+    apart = formed & ~(np.abs(panel.ret - theirs) <= 1e-9)
+    flagged = panel.flagged if panel.flagged is not None else np.zeros_like(formed)
+    listed = [
+        {
+            "date": panel.dates[t].isoformat(),
+            "sid": int(panel.sids[j]),
+            "panel": float(panel.ret[t, j]),
+            "backtester": float(theirs[t, j]),
+            "flagged": bool(flagged[t, j]),
+        }
+        for t, j in np.argwhere(apart)[:50]
+    ]
+    return {
+        "stock_days_compared": int(formed.sum()),
+        "differing": int(apart.sum()),
+        "differing_flagged_by_data_layer": int((apart & flagged).sum()),
+        "differing_unexplained": int((apart & ~flagged).sum()),
+        "rows": listed,
+    }
+
+
 def real_check(layout: Layout) -> dict[str, object]:
     """Run the whole pipeline on the stored tables and check what it wrote.
 
@@ -366,7 +459,11 @@ def real_check(layout: Layout) -> dict[str, object]:
     """
     if current_prices_dir(layout) is None:
         return {"ran": False, "why": "no price tables under the data root"}
-    out: dict[str, object] = {"ran": True, "start": REAL_START.isoformat()}
+    out: dict[str, object] = {
+        "ran": True,
+        "start": REAL_START.isoformat(),
+        "made": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
     began = time.perf_counter()
     fitted = pipeline.real_fit(layout, start=REAL_START)
     out["fit_seconds"] = time.perf_counter() - began
@@ -374,7 +471,10 @@ def real_check(layout: Layout) -> dict[str, object]:
     folder = model_dir(layout.root, pipeline.FUNDAMENTAL)
     out["tables"] = {pipeline.FUNDAMENTAL: _validate_tables(folder)}
 
-    panel, _ = build_panel(load_inputs(layout, REAL_START))
+    inputs = load_inputs(layout, REAL_START)
+    panel, _ = build_panel(inputs)
+    out["share_reader"] = share_reader_check(inputs, panel)
+    out["backtest_returns"] = backtest_return_check(layout, panel)
     store = RiskStore(folder)
     diag = store.side("diagnostics")
     out["history_by_year"] = _history_by_year(diag)
@@ -443,6 +543,8 @@ def real_check(layout: Layout) -> dict[str, object]:
             (panel.ret, early.ret, 1e-12),
             (panel.cap, early.cap, 1e-12),
         ]
+        if panel.size_cap is not None and early.size_cap is not None:
+            pairs.append((panel.size_cap, early.size_cap, 1e-12))
         pairs += [(panel.raw[k], early.raw[k], 1e-5) for k in panel.raw]
         for whole, part, tol in pairs:
             same = np.isclose(whole[:rows][:, cols], part, rtol=tol, atol=0.0, equal_nan=True)
@@ -674,11 +776,17 @@ def _render_real(real: dict[str, object]) -> str:
     assert isinstance(base, dict)
     last = real.get("last_forecast", {})
     assert isinstance(panel, dict) and isinstance(inc, dict) and isinstance(last, dict)
-    shares = panel["share_counts"]
+    reader = real["share_reader"]
+    both = real.get("backtest_returns", {})
+    assert isinstance(both, dict)
+    basis = panel["priced_stock_days_by_share_basis"]
+    assert isinstance(reader, dict) and isinstance(basis, dict)
     counts = fitted["counts"]
-    fall = cov["no_cap"] + cov["carried_shares"]
+    fall = cov["no_cap"] + cov["carried_shares"]  # the second is 0 since 2026-12-20
     out = [
         "\n#### Real panel: a pipeline check, not a result\n",
+        f"Run of {str(real.get('made', 'an earlier day'))[:10]} (the real tables can be "
+        "checked again without the synthetic runs above). "
         f"The stored price tables hold {panel['securities']} common stocks over "
         f"{panel['days']} trading days from {real['start']}. That is far too few for a "
         f"model with {last.get('factors', 'n/a')} factors, so nothing here is a finding about "
@@ -707,6 +815,15 @@ def _render_real(real: dict[str, object]) -> str:
                     f"{before['over_100pct']} above +100%, largest {before['largest']:+.0%}",
                 ],
                 [
+                    "every return the panel formed against the backtester's reading of the "
+                    "same rows (`backtest.market`)",
+                    f"{both.get('stock_days_compared', 0):,} stock-days compared, "
+                    f"{both.get('differing', 'n/a')} differ: "
+                    f"{both.get('differing_flagged_by_data_layer', 'n/a')} on days the data "
+                    "layer flagged (zero in the backtester, held out here), "
+                    f"{both.get('differing_unexplained', 'n/a')} otherwise",
+                ],
+                [
                     "returns held out (no corporate action explains them, or flagged by the "
                     "data layer) and clipped",
                     f"{cov['returns_held']} held, {cov['returns_clipped']:,} clipped, of "
@@ -722,21 +839,38 @@ def _render_real(real: dict[str, object]) -> str:
                 [
                     "of those, covered by a fallback rule",
                     f"{fall:,} ({fall / max(cov['covered_stock_days'], 1):.1%}): "
-                    f"{cov['no_cap']:,} with no market cap, {cov['carried_shares']:,} on a share "
-                    "count carried past its normal age",
+                    f"{cov['no_cap']:,} with no market cap (a count older than 550 days is "
+                    "not carried: the data layer drops it)",
                 ],
                 [
-                    "share-count filings",
-                    f"{shares['filings']:,} read; {shares['unit_corrected']} unit errors "
-                    f"corrected, "
-                    f"{shares['waiting']} waited for confirmation ({shares['confirmed_by_next']} "
-                    f"confirmed by the next filing), {shares['replaced_unconfirmed']} replaced an "
-                    f"unconfirmed first count, {shares['either_basis']} filed between a split and "
-                    "its period end",
+                    "share counts: the panel against `data.shares.counts_on`",
+                    f"{reader['security_days_compared']:,} security-days on "
+                    f"{reader['days_compared']} days compared, {reader['differing']} differ; "
+                    f"the whole panel in {_f(reader['panel_seconds'], 2)} s against "
+                    f"{_f(reader['reader_seconds_per_day'] * panel['days'], 0)} s for one call "
+                    "a day",
                 ],
                 [
-                    "stock-days on an older count while a new level waited",
-                    f"{panel['stock_days_on_a_count_awaiting_confirmation']:,}",
+                    "priced stock-days by the basis of the count in force",
+                    f"{basis['class']:,} on the security's own class, {basis['company']:,} on a "
+                    f"company count, {basis['ads']:,} depositary (no market value), "
+                    f"{basis['none']:,} with no count in date",
+                ],
+                [
+                    "market values refused as on the wrong scale (among the day's 50 largest "
+                    "and trading under 0.005% of it a day)",
+                    f"{panel['caps_refused']} stock-days of "
+                    f"{len(panel['securities_refused'])} securities",
+                ],
+                [
+                    "returns not formed: to or from a `suspect_price` close; from a close "
+                    "under 0.10 USD",
+                    f"{panel['returns_not_formed_suspect_price']} and "
+                    f"{panel['returns_not_formed_low_close']:,}",
+                ],
+                [
+                    "distributions the vendor states twice (price factor and cash), counted once",
+                    str(panel["distributions_stated_twice"]),
                 ],
                 [
                     "stock-days with a cap more than 1.8, 5 and 100 times from the stock's own "
