@@ -1,0 +1,48 @@
+---
+import N from "../../components/study/N.astro";
+import Say from "../../components/study/Say.astro";
+import Study from "../../layouts/Study.astro";
+import { int, num } from "../../lib/format";
+import { rowIv } from "../../study/figures";
+import { FINDINGS } from "../../study/findings";
+import { pick, site } from "../../study/load";
+import { PAGES } from "../../study/pages";
+import { bp, ends } from "../../study/words";
+
+const s = site();
+const p = s.design.preset;
+const h1 = rowIv(pick(s.results.tax_alpha.data.summary.a_post, { strategy: "tax_aware", baseline: "no_harvest", convention: "netted" }));
+const unl = rowIv(pick(s.results.tax_alpha.data.summary.a_post, { strategy: "tax_aware", baseline: "no_harvest", convention: "unlimited" }));
+const runs = s.design.runner_runs + s.design.onboarding_runs + s.design.risk_runs;
+const results = PAGES.filter((x) => x.result !== null);
+---
+<Study single title="Tax-loss harvesting in a direct index" current="index" description="A study of tax-loss harvesting in a direct index on synthetic markets: how much it adds after tax, how fast it fades, and what it costs in tracking error.">
+  <article class="prose">
+    <p class="kicker">A study on synthetic markets</p>
+    <h1>How much does tax-loss harvesting add once the tax is paid?</h1>
+    <p class="standfirst">
+      Owning the stocks of an index directly lets an investor sell the losers for their tax losses. On <N v={int(p.seeds.length)} /> simulated markets,
+      harvesting changed the after-tax return by <N v={bp(h1.mean, 1)} /> a year (95% interval <N v={ends(h1, 1)} />), counting the tax on selling everything at the end,
+      when losses offset only the account's own gains. If every loss could be used at once, the figure would be <N v={bp(unl.mean, 1)} />{" "}
+      (<N v={ends(unl, 1)} />): an upper bound.
+    </p>
+    <p>
+      The markets are drawn by the project's generator, so these numbers describe the method on a known world, not real markets. The same commands
+      will run on real prices when the data allow, and each page will rebuild from the new runs. In all, <N v={int(runs)} /> backtests, most of
+      them <N v={num(p.horizon / 252, 0)} /> years long, on a <N v={int(p.n_index)} />-stock index.
+    </p>
+    <ol class="results">
+      {results.map((x) => (
+        <li>
+          <div>
+            <a href={`/study/${x.slug}/`}>{x.nav}</a>
+            <p><Say f={(FINDINGS[x.slug] as (typeof FINDINGS)[string])(s)} />.</p>
+          </div>
+        </li>
+      ))}
+    </ol>
+    <p>
+      <a href="/study/methods/">Methods</a> sets out the design, written before any run. <a href="/study/limits/">Limits</a> says what these markets cannot show.
+    </p>
+  </article>
+</Study>

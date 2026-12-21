@@ -1,0 +1,9 @@
+---
+// A number read from the study's outputs. The site test strips these and
+// fails on any digit left in the text: no figure on a page is typed by hand.
+interface Props {
+  v: string;
+}
+const { v } = Astro.props;
+---
+<span class="num" data-n>{v}</span>

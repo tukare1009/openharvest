@@ -1,0 +1,46 @@
+---
+import N from "../../../components/study/N.astro";
+import Study from "../../../layouts/Study.astro";
+import { num, pct } from "../../../lib/format";
+import { site } from "../../../study/load";
+
+const s = site();
+const cal = s.results.calibration.data.table.base;
+const kurt = cal["index_kurtosis"]?.mean ?? null;
+const growth = cal["index_growth"]?.mean ?? null;
+---
+<Study single title="Limits" current="limits" description="What the openharvest study on synthetic markets cannot show, and what the real-data run will add.">
+  <article class="prose">
+    <p class="kicker">Limits</p>
+    <h1>What these markets cannot show</h1>
+    <p class="standfirst">
+      A simulation answers questions about the method on a world whose rules are known. It cannot say how large the effects are on real markets.
+    </p>
+
+    <h2>The markets are tamer than real ones</h2>
+    <ul>
+      <li>Returns are normal and independent from day to day: no crashes, no volatility clustering, no momentum. The index's daily returns have an excess kurtosis of <N v={num(kurt, 2)} />, where a broad real index's daily returns show far more.</li>
+      <li>Every stock has the same expected return, and the index grows about <N v={pct(growth, 1)} /> a year. Harvesting finds the most in falling markets and in wide dispersion between stocks; a real decade can hold far more of either, or less.</li>
+      <li>The factor structure is fixed for the whole run, so a risk model fitted to it is fitting a stable target. Real covariances shift, and result 5 flatters every model.</li>
+    </ul>
+
+    <h2>The account is simpler than a real one</h2>
+    <ul>
+      <li>One federal rate schedule, no state tax, no change in rates over the run; the simplifications are listed in <code>docs/tax-rules.md</code>. The gap between short-term and long-term rates drives the rate part of result 1, and other brackets change it.</li>
+      <li>Gains and losses outside this account are ignored, and the netted convention assumes no other gains to absorb losses. An investor with gains elsewhere is nearer the unlimited figures.</li>
+      <li>Wash sales are checked inside the account only; purchases in other accounts or by a spouse are not seen.</li>
+      <li>Costs are a flat share of each trade. Spreads and market impact that grow with size are not modelled.</li>
+      <li>The estate step-up, gifts and charitable giving of appreciated lots, which can remove the final tax altogether, are left out. They would raise the after-liquidation figures toward the before-liquidation ones.</li>
+    </ul>
+
+    <h2>What the real-data run adds, and what could overturn each result</h2>
+    <ul>
+      <li><b>Tax alpha.</b> Real paths, with crashes early in some start dates and late in others. A small advantage after liquidation could turn negative on paths with few losses; the start-date spread will widen.</li>
+      <li><b>Decay.</b> Real dispersion between stocks. If dispersion is wider than the generator's, harvesting fades more slowly.</li>
+      <li><b>Name cap.</b> Real factor structure. Concentrated portfolios carry style bets the synthetic factors do not have, so tracking error at a low cap could be higher.</li>
+      <li><b>Onboarding.</b> Real legacy portfolios hold winners: the embedded gains that make the frontier bend. The synthetic legacy may hold too little gain to show it.</li>
+      <li><b>Risk models.</b> A moving covariance. The fitted models will do worse; the question is by how much, and which degrades least.</li>
+      <li><b>Survivorship.</b> The current price store holds today's survivors only, so its exits are missing. Until full histories are in, any real-data figure overstates the smoothness of the index and understates forced realizations. Pages built from such runs carry an evidence caveat at the top.</li>
+    </ul>
+  </article>
+</Study>

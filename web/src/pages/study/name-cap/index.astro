@@ -1,0 +1,86 @@
+---
+import Figure from "../../../components/study/Figure.astro";
+import N from "../../../components/study/N.astro";
+import Reproduce from "../../../components/study/Reproduce.astro";
+import Say from "../../../components/study/Say.astro";
+import Study from "../../../layouts/Study.astro";
+import { int, num, pct } from "../../../lib/format";
+import { capAlpha, capTe, rowIv, type CapRow } from "../../../study/figures";
+import { nameCap } from "../../../study/findings";
+import { pick, site } from "../../../study/load";
+import { bp, bps, ends } from "../../../study/words";
+
+const s = site();
+const r = s.results.name_cap;
+const d = r.data;
+const p = s.design.preset;
+const full = p.n_index;
+const get = (measure: string, cap: number) => rowIv(pick(d.rows[measure] ?? [], { cap }));
+const rows: CapRow[] = d.caps.map((cap) => ({ cap, realized: get("te", cap), forecast: get("forecast", cap) }));
+const alpha = d.caps.map((cap) => ({ cap, iv: get("a_post", cap) }));
+const key = r.numbers["H3_cap"] as number;
+const te = get("te", key);
+const teFull = get("te", full);
+const ratio = get("te_ratio", key);
+const aKey = get("a_post", key);
+const aFull = get("a_post", full);
+const smallest = d.caps[0] ?? key;
+const teSmall = get("te", smallest);
+const names = get("names", full);
+// The slope of log tracking error on log names, fitted over the caps (all names included).
+const pts = rows.filter((x) => x.realized.mean !== null && x.realized.mean > 0);
+const lx = pts.map((x) => Math.log(x.cap));
+const ly = pts.map((x) => Math.log(x.realized.mean as number));
+const mx = lx.reduce((a, b) => a + b, 0) / lx.length;
+const my = ly.reduce((a, b) => a + b, 0) / ly.length;
+const slope = lx.reduce((a, x, i) => a + (x - mx) * ((ly[i] as number) - my), 0) / lx.reduce((a, x) => a + (x - mx) ** 2, 0);
+const perDoubling = 1 - 2 ** slope;
+const close = rows.every((x) => x.realized.mean !== null && x.forecast.mean !== null && Math.abs(x.forecast.mean / x.realized.mean - 1) < 0.15);
+---
+<Study title="Tracking error and the cap on names" current="name-cap" description="Result 3 of the openharvest study on synthetic markets: how tracking error grows as the number of names held is capped.">
+  <article class="prose">
+    <p class="kicker">Result 3 of 6</p>
+    <h1><Say f={nameCap(s)} /></h1>
+    <p class="standfirst">
+      With every name allowed, tax_aware tracks the <N v={int(full)} />-stock index to <N v={num(teFull.mean, 0)} /> bp a year; at{" "}
+      <N v={int(key)} /> names, <N v={num(te.mean, 0)} /> bp (95% interval <N v={ends(te, 0, false)} />); at <N v={int(smallest)} />, <N v={num(teSmall.mean, 0)} /> bp.
+    </p>
+
+    <Figure id="cap-te" title="Tracking error against the most names held" sub="Realized tracking error, bp a year, with its 95% interval; and the risk model's forecast" height={280} views={[{ values: [], draw: capTe(rows, full, 280), describe: "Realized and forecast tracking error of tax_aware for each cap on names, means over markets with 95% intervals." }]}>
+      <Fragment slot="source">tax_aware, runs from the first start date, netted losses, <N v={bps(s.amounts.cost)} /> trading cost. Names on a log scale.</Fragment>
+    </Figure>
+
+    <h2>Reading</h2>
+    <p>
+      Each name left out is a bet the index does not make. Over these caps, each doubling of the names held cuts tracking error by about{" "}
+      <N v={pct(perDoubling, 0)} /> (a slope of <N v={num(slope, 2)} /> on log scales; for names drawn at random from the index it would be about minus a half).{" "}
+      {close ? "The forecast follows the realized figure: the optimizer here sees the generator's own covariance." : "The forecast and the realized figure part at the tighter caps, although the optimizer here sees the generator's own covariance."}{" "}
+      How fitted models do is <a href="/study/risk-models/">result 5</a>.
+    </p>
+    <p>
+      A cap also changes what can be harvested. After tax and after liquidation, the advantage of tax_aware with at most <N v={int(key)} /> names over
+      the never-harvested index is <N v={bp(aKey.mean, 1)} /> a year (<N v={ends(aKey, 1)} />), against <N v={bp(aFull.mean, 1)} /> with every name allowed.
+      Uncapped, it holds <N v={num(names.mean, 0)} /> names on average.
+    </p>
+
+    <Figure id="cap-alpha" title="The after-tax advantage under each cap" sub="tax_aware over no_harvest after liquidation, bp a year, with 95% intervals" height={200} views={[{ values: [], draw: capAlpha(alpha, full), describe: "After-tax advantage of tax_aware over no_harvest for each cap on names, means over markets with 95% intervals." }]} />
+
+    <h2>Method</h2>
+    <p class="method">
+      The cap is a constraint in the optimizer: at most so many names with a non-zero weight. Realized tracking error is the standard deviation of
+      the daily return less the index's, times the square root of the trading days in a year. <a href="/study/methods/">Methods</a> gives the definitions.
+    </p>
+
+    <Reproduce name="name_cap" manifest={r.manifest} />
+  </article>
+  <aside class="facts" aria-label="Key figures">
+    <h2>Key figures</h2>
+    <dl>
+      <dt>Tracking error, all names</dt><dd><N v={`${num(teFull.mean, 0)} bp`} /><small><N v={ends(teFull, 0, false)} /></small></dd>
+      <dt>Tracking error, <N v={int(key)} /> names</dt><dd><N v={`${num(te.mean, 0)} bp`} /><small><N v={ends(te, 0, false)} /></small></dd>
+      <dt>Ratio to all names</dt><dd><N v={num(ratio.mean, 2)} /><small><N v={ends(ratio, 2, false)} /></small></dd>
+    </dl>
+    <h2>Design</h2>
+    <p><N v={int(p.seeds.length)} /> markets, one start date, caps of <N v={d.caps.slice(0, -1).map((c) => int(c)).join(", ")} /> names and none.</p>
+  </aside>
+</Study>

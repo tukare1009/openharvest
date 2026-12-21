@@ -1,0 +1,70 @@
+---
+// A study figure: a title and subtitle, the SVG drawn at build time for a
+// wide and a narrow column, a few views chosen by radio buttons (no script:
+// CSS :has() shows the view whose buttons are checked), and a source line.
+import { NARROW, WIDE, svg, type Draw } from "../../study/render";
+
+export interface Group {
+  name: string;
+  legend: string;
+  /** `n`: the label is a number read from the outputs, such as a cost. */
+  options: { value: string; label: string; n?: boolean }[];
+}
+export interface View {
+  /** One value per group, in the groups' order. */
+  values: string[];
+  draw: Draw;
+  describe: string;
+}
+interface Props {
+  id: string;
+  title: string;
+  sub: string;
+  height: number;
+  views: View[];
+  groups?: Group[];
+  source?: string;
+}
+const { id, title, sub, height, views, groups = [], source } = Astro.props;
+const key = (values: string[]) => values.join("|");
+const rendered = views.map((v) => ({
+  key: key(v.values),
+  wide: svg(v.draw, WIDE, height, title, v.describe),
+  narrow: svg(v.draw, NARROW, height, title, v.describe),
+}));
+// One rule a view: shown when every group's checked button matches it.
+const rules = views
+  .map((v) => {
+    const has = v.values.map((value, i) => `:has(input[name="${id}-${groups[i]?.name}"][value="${value}"]:checked)`).join("");
+    return `#${id}${has} .v[data-v="${key(v.values)}"]{display:block}#${id}${has} .v.first:not([data-v="${key(v.values)}"]){display:none}`;
+  })
+  .join("");
+---
+<figure class="sfig" id={id}>
+  <h2 class="title">{title}</h2>
+  <p class="sub">{sub}</p>
+  {groups.length > 0 ? (
+    <div class="views-row">
+      {groups.map((g, gi) => (
+        <fieldset class="views">
+          <legend>{g.legend}</legend>
+          <span class="seg">
+            {g.options.map((o, oi) => (
+              <label><input type="radio" name={`${id}-${g.name}`} value={o.value} checked={o.value === views[0]?.values[gi] || (oi === 0 && !g.options.some((x) => x.value === views[0]?.values[gi]))} />{o.n ? <span data-n>{o.label}</span> : o.label}</label>
+            ))}
+          </span>
+        </fieldset>
+      ))}
+    </div>
+  ) : null}
+  <div class="plot">
+    {rendered.map((r, i) => (
+      <div class:list={["v", { first: i === 0 }]} data-v={r.key}>
+        <div class="wide" set:html={r.wide} />
+        <div class="narrow" set:html={r.narrow} />
+      </div>
+    ))}
+  </div>
+  {Astro.slots.has("source") ? <figcaption><slot name="source" /></figcaption> : source ? <figcaption>{source}</figcaption> : null}
+  {groups.length > 0 ? <style is:inline set:html={rules} /> : null}
+</figure>

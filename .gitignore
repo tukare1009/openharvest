@@ -27,3 +27,4 @@ web/.screenshots/
 web/test-results/
 web/playwright-report/
 web/.fixtures-e2e/
+web/.study/

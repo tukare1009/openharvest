@@ -1,0 +1,125 @@
+---
+import Figure from "../../../components/study/Figure.astro";
+import N from "../../../components/study/N.astro";
+import Reproduce from "../../../components/study/Reproduce.astro";
+import Say from "../../../components/study/Say.astro";
+import Study from "../../../layouts/Study.astro";
+import { int, num, pct, plural } from "../../../lib/format";
+import { frontier, pointIv, type FrontierPoint } from "../../../study/figures";
+import { costKey, onboarding } from "../../../study/findings";
+import { site, type Point } from "../../../study/load";
+import { bps, ends } from "../../../study/words";
+
+const s = site();
+const r = s.results.onboarding;
+const d = r.data;
+const p = s.design.preset;
+const base = costKey(s.amounts.cost);
+const costs = Object.keys(d.points).sort((a, b) => Number(a) - Number(b));
+const label = (name: string): [string, FrontierPoint["kind"]] =>
+  name === "index_tracker" ? ["sell everything", "sell"]
+  : name === "hold" ? ["keep it", "keep"]
+  : [`aversion ${int(Number(name.replace("tax_aware_ra", "")))}`, "aversion"];
+const points = (cost: string, horizon: "1" | "3"): FrontierPoint[] =>
+  (d.points[cost] ?? []).map((pt: Point) => {
+    const [text, kind] = label(pt.strategy);
+    return { strategy: pt.strategy, label: text, kind, tax: pointIv(pt, `tax${horizon}`), te: pointIv(pt, `te${horizon}`) };
+  });
+const horizons = [
+  { value: "1", label: "First year" },
+  { value: "3", label: "All years after" },
+];
+const costOptions = costs.map((c) => ({ value: c, label: bps(Number(c)), n: true }));
+const views = horizons.flatMap((h) =>
+  costs.map((c) => ({
+    values: [h.value, c],
+    draw: frontier(points(c, h.value as "1" | "3")),
+    describe: `Tax paid on sales against tracking error after the handover, ${h.label.toLowerCase()}, trading cost ${bps(Number(c))}: tax_aware at each risk aversion, selling everything at once, and keeping the legacy portfolio. Means over markets with 95% intervals.`,
+  })),
+);
+const at = (name: string, measure: string, cost = base) => pointIv((d.points[cost] ?? []).find((x) => x.strategy === name), measure);
+const aversion = r.numbers["H4.aversion"] as number;
+const mid = `tax_aware_ra${aversion}`;
+const midTax = at(mid, "tax1");
+const midTe = at(mid, "te1");
+const sellTax = at("index_tracker", "tax1");
+const sellTe = at("index_tracker", "te1");
+const keepTe = at("hold", "te1");
+const share = at(mid, "tax1_share");
+const embedded = at("hold", "embedded");
+const before = at("hold", "te_before");
+const yearsAfter = p.after_days / 252;
+const yearsBefore = d.hold_days / 252;
+const gainAtHandover = embedded.mean !== null && embedded.lo !== null && embedded.lo > 0;
+// A negative tax: the sales realized more losses than gains.
+const midLosses = midTax.hi !== null && midTax.hi < 0;
+const lowest = Math.min(...p.aversions);
+const lowTax = at(`tax_aware_ra${lowest}`, "tax1");
+const lowTe = at(`tax_aware_ra${lowest}`, "te1");
+// Lower aversion buying both more losses and more tracking error: no trade-off.
+const noTradeOff = lowTax.mean !== null && midTax.mean !== null && lowTe.mean !== null && midTe.mean !== null && lowTax.mean < midTax.mean && lowTe.mean > midTe.mean;
+---
+<Study title="The onboarding frontier" current="onboarding" description="Result 4 of the openharvest study on synthetic markets: the trade-off between tax and tracking error when a concentrated portfolio is moved into a direct index.">
+  <article class="prose">
+    <p class="kicker">Result 4 of 6</p>
+    <h1><Say f={onboarding(s)} /></h1>
+    <p class="standfirst">
+      An account arrives holding <N v={int(d.legacy_names)} /> stocks bought <N v={plural(yearsBefore, "year")} /> before, with embedded gains of{" "}
+      <N v={`${num(embedded.mean, 1)}%`} /> of its value (95% interval <N v={ends(embedded, 1)} />) and a forecast tracking error of <N v={num(before.mean, 0)} /> bp to the index.
+      The question is how fast to move it in.
+    </p>
+
+    <Figure
+      id="frontier"
+      title="Tax against tracking error after the handover"
+      sub="Tax on the sales as % of the account, against realized tracking error in bp a year on a log scale; 95% intervals both ways"
+      height={340}
+      groups={[{ name: "horizon", legend: "Over", options: horizons }, { name: "cost", legend: "Trading cost", options: costOptions }]}
+      views={views}
+    >
+      <Fragment slot="source">Each sale's gain is taxed at its own term's rate and losses offset; risk aversions <N v={d.aversions.map((a) => int(a)).join(", ")} />.</Fragment>
+    </Figure>
+
+    <h2>Reading</h2>
+    <p>
+      Selling everything on the first day buys an index-like account at once: first-year tracking error <N v={num(sellTe.mean, 0)} /> bp, tax{" "}
+      <N v={num(sellTax.mean, 2)} />% of the account. Keeping the legacy portfolio pays nothing and tracks at <N v={num(keepTe.mean, 0)} /> bp. tax_aware
+      with risk aversion <N v={int(aversion)} /> tracks at <N v={num(midTe.mean, 0)} /> bp, and its sales come to{" "}
+      <N v={num(midTax.mean, 2)} />% of the account in tax (<N v={ends(midTax, 2, false)} />){midLosses ? <>: a negative tax, since they
+      realize more losses than gains, worth something only against other gains</> : null}.
+    </p>
+    {gainAtHandover && share.mean !== null ? (
+      <p>
+        That is <N v={pct(share.mean, 0)} /> of the tax of selling everything, paid in the first year; the rest of the gain stays deferred, or is
+        offset by losses harvested later. Raising the aversion moves the account along the curve toward the index and toward the full tax.
+      </p>
+    ) : (
+      <p>
+        On these markets the legacy portfolio stood near its cost at the handover, with gains on some stocks and losses on others, so selling
+        it cost little tax.{noTradeOff ? <> Moving in is then no trade-off: at risk aversion <N v={int(lowest)} /> tax_aware realizes more losses
+        (<N v={num(lowTax.mean, 2)} />%) and tracks worse (<N v={num(lowTe.mean, 0)} /> bp), because it is chasing losses rather than the index.</> : null}{" "}
+        The trade-off this result is meant to show needs a portfolio with large gains in it, which the real-data run will supply.
+      </p>
+    )}
+
+    <h2>Method</h2>
+    <p class="method">
+      Before the handover the account buys <N v={int(d.legacy_names)} /> index members picked at random, in equal amounts, and holds them. From the
+      handover a strategy takes over the account with its lots, gains and holding periods intact. The tax shown is what the sales would owe at the
+      study's rates, not the whole account's tax. <a href="/study/methods/">Methods</a> gives the definitions.
+    </p>
+
+    <Reproduce name="onboarding" manifest={r.manifest} />
+  </article>
+  <aside class="facts" aria-label="Key figures">
+    <h2>Key figures</h2>
+    <dl>
+      <dt>Sell everything: tax, first year</dt><dd><N v={`${num(sellTax.mean, 2)}%`} /><small><N v={ends(sellTax, 2, false)} /></small></dd>
+      <dt>Aversion <N v={int(aversion)} />: tax, first year</dt><dd><N v={`${num(midTax.mean, 2)}%`} /><small><N v={ends(midTax, 2, false)} /></small></dd>
+      <dt>Aversion <N v={int(aversion)} />: tracking error</dt><dd><N v={`${num(midTe.mean, 0)} bp`} /><small><N v={ends(midTe, 0, false)} /></small></dd>
+      <dt>Keep it: tracking error</dt><dd><N v={`${num(keepTe.mean, 0)} bp`} /><small><N v={ends(keepTe, 0, false)} /></small></dd>
+    </dl>
+    <h2>Design</h2>
+    <p><N v={int(p.seeds.length)} /> markets; the strategy takes over after <N v={plural(yearsBefore, "year")} /> and runs <N v={plural(yearsAfter, "year")} /> more.</p>
+  </aside>
+</Study>

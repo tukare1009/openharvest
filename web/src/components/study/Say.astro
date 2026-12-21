@@ -1,0 +1,11 @@
+---
+// A finding: its text, with each number marked as read from the outputs.
+import type { Finding } from "../../study/findings";
+import N from "./N.astro";
+
+interface Props {
+  f: Finding;
+}
+const { f } = Astro.props;
+---
+{f.map((x) => (typeof x === "string" ? x : <N v={x.n} />))}

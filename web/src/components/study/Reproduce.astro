@@ -1,0 +1,21 @@
+---
+// The exact command behind a page and what its manifest records.
+import { int } from "../../lib/format";
+import type { Manifest } from "../../study/load";
+import N from "./N.astro";
+
+interface Props {
+  name: string;
+  manifest: Manifest;
+}
+const { name, manifest } = Astro.props;
+const codes = manifest.run_code.map((c) => c.slice(0, 7));
+---
+<h2>Reproduce</h2>
+<p>From a clone of the repository, with the study's runs finished:</p>
+<pre><code>uv run {manifest.command}</code></pre>
+<p>
+  The figure read <N v={int(manifest.run_count)} /> runs, made by code <code>{codes.join(", ") || "none"}</code>{manifest.runs_from_dirty_tree > 0 ? <>
+    , <N v={int(manifest.runs_from_dirty_tree)} /> of them from a tree with uncommitted changes</> : null}. Its{" "}
+  <a href={`/study/manifests/${name}.json`}>manifest</a> lists every run id.
+</p>

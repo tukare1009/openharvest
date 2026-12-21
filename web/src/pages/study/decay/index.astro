@@ -1,0 +1,96 @@
+---
+import Figure from "../../../components/study/Figure.astro";
+import N from "../../../components/study/N.astro";
+import Reproduce from "../../../components/study/Reproduce.astro";
+import Say from "../../../components/study/Say.astro";
+import Study from "../../../layouts/Study.astro";
+import { int, money, num, pct } from "../../../lib/format";
+import { decay as decayFigure, rowIv, type Curve } from "../../../study/figures";
+import { decay } from "../../../study/findings";
+import { pick, site } from "../../../study/load";
+import { bps } from "../../../study/words";
+
+const s = site();
+const r = s.results.decay;
+const d = r.data;
+const p = s.design.preset;
+const halves = (strategy: string, deposit: string) => rowIv(pick(d.halves, { strategy, deposit }));
+const none = halves("tax_aware", "none");
+const quarterly = halves("tax_aware", "quarterly");
+const lumpHalves = halves("tax_aware", "lump");
+const thr = halves("threshold", "none");
+const lump = rowIv(pick(d.lump, { strategy: "tax_aware" }));
+const years = [...new Set(d.curves.map((c) => c.year as number))].sort((a, b) => a - b);
+const at = (strategy: string, deposit: string, year: number) => rowIv(pick(d.curves, { strategy, deposit, year }));
+const first = at("tax_aware", "none", years[0] ?? 1);
+const last = at("tax_aware", "none", years[years.length - 1] ?? 1);
+const DEPOSITS: [string, string, string][] = [
+  ["none", "no deposits", "var(--series-1)"],
+  ["quarterly", "quarterly", "var(--series-2)"],
+  ["lump", "one lump sum", "var(--series-3)"],
+];
+const curves = (strategy: string): Curve[] =>
+  DEPOSITS.map(([key, label, colour]) => ({ key, label, colour, rows: years.map((year) => ({ year, iv: at(strategy, key, year) })) }));
+const strategies = [
+  { value: "tax_aware", label: "tax_aware" },
+  { value: "threshold", label: "threshold" },
+];
+const views = strategies.map((st) => ({
+  values: [st.value],
+  draw: decayFigure(curves(st.value), d.lump_year, 300),
+  describe: `Losses harvested by ${st.value} in each year of a run as a share of the account, with no deposits, quarterly deposits and one lump sum, means over markets with 95% bands.`,
+}));
+const { deposit, lump: lumpSum, initial_cash: cash, cost } = s.amounts;
+---
+<Study title="Decay of harvesting" current="decay" description="Result 2 of the openharvest study on synthetic markets: how the losses to harvest fall off as an account ages, and what deposits do.">
+  <article class="prose">
+    <p class="kicker">Result 2 of 6</p>
+    <h1><Say f={decay(s)} /></h1>
+    <p class="standfirst">
+      In its first year tax_aware harvests losses worth <N v={pct(first.mean, 1)} /> of the account; by year <N v={int(years[years.length - 1])} /> it finds{" "}
+      <N v={pct(last.mean, 1)} />. New money buys new lots near the market price, and with them new losses to take.
+    </p>
+
+    <Figure
+      id="decay-fig"
+      title="Losses harvested each year"
+      sub="Losses realized on sales in the year, % of the account at the start of the year; mean over markets with a 95% band"
+      height={300}
+      groups={[{ name: "strategy", legend: "Strategy", options: strategies }]}
+      views={views}
+    >
+      <Fragment slot="source">Runs from the first start date, netted losses, <N v={bps(cost)} /> trading cost.</Fragment>
+    </Figure>
+
+    <h2>Reading</h2>
+    <p>
+      A lot bought once can be harvested only while it stands below its cost. As the market drifts up most lots climb out of reach, and the
+      harvest thins. Measured as the second half of a run over the first, the losses tax_aware finds come to <N v={pct(none.mean, 0)} />{" "}
+      (95% interval <N v={`${pct(none.lo, 0)} to ${pct(none.hi, 0)}`} />); the threshold rule's come to <N v={pct(thr.mean, 0)} />.
+    </p>
+    <p>
+      {quarterly.lo !== null && quarterly.lo > 1 ? "Quarterly deposits keep the harvest going" : "Quarterly deposits do not stop the decline"}: the same ratio is <N v={pct(quarterly.mean, 0)} /> (<N v={`${pct(quarterly.lo, 0)} to ${pct(quarterly.hi, 0)}`} />).
+      A single lump sum restarts it for a while: in the year it arrives the account harvests <N v={num(lump.mean, 2)} /> times what it did the year
+      before (<N v={`${num(lump.lo, 2)} to ${num(lump.hi, 2)}`} />), and over the whole run the ratio is <N v={pct(lumpHalves.mean, 0)} />.
+    </p>
+
+    <h2>Method</h2>
+    <p class="method">
+      Each run starts with <N v={money(cash)} /> in cash. With deposits, <N v={money(deposit)} /> arrives at the start of each quarter; with the lump sum, a
+      second <N v={money(lumpSum)} /> arrives in year <N v={int(d.lump_year)} />. A year's harvest is the loss recognized on sales in it, wash-sale
+      adjustments included, over the account's value at the year's start. <a href="/study/methods/">Methods</a> gives the definitions.
+    </p>
+
+    <Reproduce name="decay" manifest={r.manifest} />
+  </article>
+  <aside class="facts" aria-label="Key figures">
+    <h2>Key figures</h2>
+    <dl>
+      <dt>Second half over first, no deposits</dt><dd><N v={pct(none.mean, 0)} /><small><N v={`${pct(none.lo, 0)} to ${pct(none.hi, 0)}`} /></small></dd>
+      <dt>The same, quarterly deposits</dt><dd><N v={pct(quarterly.mean, 0)} /><small><N v={`${pct(quarterly.lo, 0)} to ${pct(quarterly.hi, 0)}`} /></small></dd>
+      <dt>Year of the lump sum over the year before</dt><dd><N v={num(lump.mean, 2)} /><small><N v={`${num(lump.lo, 2)} to ${num(lump.hi, 2)}`} /></small></dd>
+    </dl>
+    <h2>Design</h2>
+    <p><N v={int(p.seeds.length)} /> markets; one start date; <N v={int(years.length)} /> years a run.</p>
+  </aside>
+</Study>

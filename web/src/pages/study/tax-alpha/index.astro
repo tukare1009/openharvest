@@ -1,0 +1,158 @@
+---
+import Figure from "../../../components/study/Figure.astro";
+import N from "../../../components/study/N.astro";
+import Reproduce from "../../../components/study/Reproduce.astro";
+import Say from "../../../components/study/Say.astro";
+import { taxAlpha } from "../../../study/findings";
+import Study from "../../../layouts/Study.astro";
+import { int, money, num, pct } from "../../../lib/format";
+import { byStart, parts, rowIv, startLabel, type Part, type StartRow } from "../../../study/figures";
+import { pick, site } from "../../../study/load";
+import { ahead, bp, ends } from "../../../study/words";
+
+const s = site();
+const r = s.results.tax_alpha;
+const d = r.data;
+const p = s.design.preset;
+const years = p.horizon / 252;
+const ta = { strategy: "tax_aware", baseline: "no_harvest" };
+const get = (m: "a_post" | "a_pre" | "pre_tax" | "tax_part", convention: string, extra = ta) => rowIv(pick(d.summary[m], { ...extra, convention }));
+const h1 = get("a_post", "netted");
+const h1pre = get("a_pre", "netted");
+const unl = get("a_post", "unlimited");
+const unlPre = get("a_pre", "unlimited");
+const thr = get("a_post", "netted", { strategy: "threshold", baseline: "no_harvest" });
+const trk = get("a_post", "netted", { strategy: "tax_aware", baseline: "index_tracker" });
+const carry = rowIv(pick(d.carry, { ...ta, convention: "netted" }));
+const b1 = (x: number | null) => bp(x, 1);
+const pre = get("pre_tax", "netted");
+const drag = (v: "cash_share" | "cost_a_year", strategy: string) => rowIv(pick(d.drags?.[v] ?? [], { strategy }));
+const cost = drag("cost_a_year", "tax_aware");
+const costBase = drag("cost_a_year", "no_harvest");
+const cash = drag("cash_share", "tax_aware");
+
+
+const starts = (conv: string): StartRow[] =>
+  d.start_dates.map((iso, k) => ({
+    date: new Date(iso),
+    label: startLabel(iso),
+    post: rowIv(pick(d.by_start, { ...ta, convention: conv, start_day: k * p.step })),
+    pre: rowIv(pick(d.by_start_pre, { ...ta, convention: conv, start_day: k * p.step })),
+  }));
+const conventions = [
+  { value: "netted", label: "Netted" },
+  { value: "unlimited", label: "Unlimited" },
+];
+const startViews = conventions.map((c) => ({
+  values: [c.value],
+  draw: byStart(starts(c.value), 300),
+  describe: `For each start date, the mean advantage of tax_aware over no_harvest across markets with its 95% interval, after and before liquidation, ${c.value} losses.`,
+}));
+const PARTS: [string, string, string, boolean][] = [
+  ["pre_tax", "Pre-tax return", "Pre-tax", false],
+  ["rate_arbitrage", "Short-term losses, long-term gains", "Rate gap", false],
+  ["deferral", "Deferral, net of the final tax", "Deferral", false],
+  ["a_post", "After liquidation", "After liquidation", true],
+  ["final_tax", "Tax deferred to the end", "Final tax", false],
+  ["a_pre", "Before liquidation", "Before liquidation", true],
+];
+const partRows = (conv: string): Part[] =>
+  PARTS.map(([key, name, short, total]) => ({ name, short, total, iv: rowIv(pick(d.decomposition[key] ?? [], { strategy: "tax_aware", convention: conv })) }));
+const partViews = conventions.map((c) => ({
+  values: [c.value],
+  draw: parts(partRows(c.value)),
+  describe: `The advantage of tax_aware over no_harvest split into its parts, start day 0, ${c.value} losses, with 95% intervals.`,
+}));
+const dec = (key: string, conv = "netted") => rowIv(pick(d.decomposition[key] ?? [], { strategy: "tax_aware", convention: conv }));
+const arb = dec("rate_arbitrage");
+const fin = dec("final_tax");
+const corr = r.numbers["path_corr.netted"] as number | null;
+const corrWords =
+  corr === null ? null
+  : corr <= -0.3 ? "Runs whose index fell in the first year gained most: harvesting is a bet on early losses being there to take."
+  : corr >= 0.3 ? "Runs whose index rose in the first year gained most, which is the opposite of the usual reading and worth checking."
+  : "How the index did in a run's first year says little about that run's advantage.";
+---
+<Study title="Tax alpha" current="tax-alpha" description="Result 1 of the openharvest study on synthetic markets: the after-tax advantage of tax-loss harvesting by start date.">
+  <article class="prose">
+    <p class="kicker">Result 1 of 6</p>
+    <h1><Say f={taxAlpha(s)} /></h1>
+    <p class="standfirst">
+      Against the same index bought and never harvested, over <N v={int(h1.n)} /> simulated markets of <N v={num(years, 0)} /> years each: <N v={b1(h1.mean)} /> a year after liquidation (95% interval <N v={ends(h1, 1)} />), <N v={b1(h1pre.mean)} /> before it.
+    </p>
+
+    <Figure
+      id="by-start"
+      title="The advantage by start date"
+      sub="tax_aware over no_harvest, bp a year; dots in grey are single markets, the coloured rules 95% intervals"
+      height={300}
+      groups={[{ name: "conv", legend: "Losses", options: conventions }]}
+      views={startViews}
+      source="Per start: mean over markets. After liquidation every lot is sold on the last day and the tax paid."
+    />
+
+    <h2>Reading</h2>
+    <p>
+      The two series differ by the tax that harvesting puts off. Before liquidation, the harvesting account still owes tax on the gains it has kept
+      embedded; selling everything on the last day pays it, and the advantage falls from <N v={b1(h1pre.mean)} /> to <N v={b1(h1.mean)} /> a year.
+      {" "}{h1.ahead !== undefined ? <>The harvester was ahead after liquidation in <N v={ahead(h1)} />.</> : null}
+    </p>
+    <p>
+      Where losses offset ordinary income without a cap, the advantage is <N v={b1(unl.mean)} /> a year after liquidation
+      (<N v={ends(unl, 1)} />) and <N v={b1(unlPre.mean)} /> before. The cap of the netted convention is what holds the first
+      figure down: at the end, losses worth <N v={pct(carry.mean, 1)} /> of the opening account are still carried forward unused.
+    </p>
+    {corrWords ? <p>{corrWords} The correlation across runs is <N v={num(corr, 2)} />.</p> : null}
+    <p>
+      The plain threshold rule gets <N v={b1(thr.mean)} /> (<N v={ends(thr, 1)} />). Against an account that tracks the index
+      exactly and never harvests, tax_aware gets <N v={b1(trk.mean)} /> (<N v={ends(trk, 1)} />).
+    </p>
+    {cost.mean !== null && cash.mean !== null ? (
+      <p>
+        Every stock here has the same expected return, so on average a harvester can only lose before tax: by its trading
+        costs, by the cash it holds, and by chance. Before tax tax_aware trailed by <N v={`${num(Math.abs(pre.mean ?? 0), 1)} bp`} />{" "}
+        (<N v={ends(pre, 1)} />). From the first start date it paid <N v={num(cost.mean, 1)} /> bp of the account a
+        year in trading costs, against <N v={num(costBase.mean, 1)} /> bp for the account that never harvests, and
+        held <N v={num(cash.mean, 0)} /> bp of it in cash on average.
+      </p>
+    ) : null}
+
+    <Figure
+      id="parts"
+      title="Where the advantage comes from"
+      sub="tax_aware over no_harvest for runs from the first start date, bp a year, with 95% intervals"
+      height={236}
+      groups={[{ name: "conv", legend: "Losses", options: conventions }]}
+      views={partViews}
+      source="The first three rows add to the fourth; the fourth and fifth add to the sixth."
+    />
+    <p>
+      The rate part is measured by running the same markets with short-term gains taxed at the long-term rate: what survives is
+      deferral alone. Under netting, turning short-term losses against long-term gains is worth <N v={b1(arb.mean)} /> a year
+      (<N v={ends(arb, 1)} />), and the tax put off until the end is <N v={b1(fin.mean)} />.
+    </p>
+
+    <h2>Method</h2>
+    <p class="method">
+      Each market is one draw of the generator; each strategy runs on every market from each start date with the same deposits, costs and
+      tax rates. The advantage is the difference in log end value over the years run. Starts within a market are averaged first, so each
+      interval is over independent markets. <a href="/study/methods/">Methods</a> gives the definitions.
+    </p>
+
+    <Reproduce name="tax_alpha" manifest={r.manifest} />
+  </article>
+  <aside class="facts" aria-label="Key figures">
+    <h2>Key figures</h2>
+    <dl>
+      <dt>After liquidation</dt><dd><N v={b1(h1.mean)} /><small><N v={ends(h1, 1)} /></small></dd>
+      <dt>Before liquidation</dt><dd><N v={b1(h1pre.mean)} /><small><N v={ends(h1pre, 1)} /></small></dd>
+      <dt>Unlimited losses, after liquidation</dt><dd><N v={b1(unl.mean)} /><small><N v={ends(unl, 1)} /></small></dd>
+      <dt>Markets ahead</dt><dd><N v={`${int(h1.ahead)} of ${int(h1.n)}`} /></dd>
+    </dl>
+    <h2>Design</h2>
+    <p>
+      <N v={int(p.seeds.length)} /> markets, <N v={int(p.starts)} /> start dates each, <N v={int(p.n_index)} />-stock index.
+      Netted losses: <N v={money(s.tax.loss_cap)} /> a year against income, the rest carried forward. Short-term gains taxed at <N v={pct(s.tax.short_term, 1)} />, long-term at <N v={pct(s.tax.long_term, 1)} />.
+    </p>
+  </aside>
+</Study>

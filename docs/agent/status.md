@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-20.
+Updated 2026-12-21.
 
 ## Built
 
@@ -77,8 +77,8 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
    on six workers (property tests draw a tenth of their examples locally,
    the full count in CI); the curated backup not yet run against the real
    drive.
-5. Before the study grid: time the optimizer with the Ledoit-Wolf baseline
-   (up to 253 factors, dense).
+5. Ledoit-Wolf in the optimizer, timed in the M8 study: 2.5 s a decision
+   against 62 ms for a factor model, so it runs on 5 markets only.
 6. M1 gate item not met: 23 of the 34 test companies are priced end to end.
    Eight of the rest need a source that keeps reused tickers.
 7. M7 workbench merged (pull request 18) on synthetic results: API and six
@@ -91,7 +91,18 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
    engine's private `_attach` and `_step` (wants a public state-at-day
    method), a failed run does not record its spec, and `lot_snapshot` has
    no `wash_eligible`.
-   Then M8 study and site, M9 hardening.
+8. M8 study and site on synthetic markets (pull request 21): 2,140 runs
+   over 20 markets, write-up `docs/study.md` with every number traced,
+   nine static pages. Headline: under `netted`, harvesting is −10.1 bp a
+   year after tax (−19.1 to −1.1); the tax part is +4.0, the rest is
+   trading cost and cash. Built on Opus 5.5 because the Fable limit was
+   spent. Merged on 2026-12-21 at the owner's word before its independent
+   review, which runs on Fable after the limit resets on 2026-12-25; its
+   fixes land as a follow-up pull request. Hand-over: `study.md`. Open:
+   result 4 needs a legacy portfolio with real gains; literature figures
+   in `docs/study.md` 2.6 to verify; the index tracker's cash holding is
+   unexplained; reread the prose after the real-data run.
+   Then M9 hardening.
 
 Symbols at every seam on real data are `str(sid)`. Read prices through
 `scan_prices`, never `load_prices`, at full size. The backtester refuses

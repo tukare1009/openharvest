@@ -1,0 +1,111 @@
+---
+import Figure from "../../../components/study/Figure.astro";
+import N from "../../../components/study/N.astro";
+import Reproduce from "../../../components/study/Reproduce.astro";
+import Say from "../../../components/study/Say.astro";
+import Study from "../../../layouts/Study.astro";
+import { elapsed, int, num, pct, plural } from "../../../lib/format";
+import { bias, rowIv, type ModelRow } from "../../../study/figures";
+import { riskModels } from "../../../study/findings";
+import { pick, site } from "../../../study/load";
+import { ends } from "../../../study/words";
+
+const s = site();
+const r = s.results.risk_accuracy;
+const d = r.data;
+const p = s.design.preset;
+const MODELS: [string, string][] = [
+  ["truth", "Generator's covariance"],
+  ["fundamental", "Fundamental"],
+  ["pca", "Principal components"],
+  ["ledoit_wolf", "Ledoit-Wolf"],
+];
+const rows: ModelRow[] = MODELS.map(([m, name]) => ({ name, bias: rowIv(pick(d.bias, { model: m })), ratio: rowIv(pick(d.ratio, { model: m })) }));
+const [lo, hi] = d.band;
+const loop = (measure: string, m: string) => rowIv(pick(d.loop[measure] ?? [], { risk: m }));
+const inside = (m: string) => rowIv(pick(d.inside, { model: m }));
+const portfolios = r.numbers["portfolios"] as number;
+const LOWER: Record<string, string> = { truth: "the generator's covariance", fundamental: "fundamental", pca: "principal components", ledoit_wolf: "Ledoit-Wolf" };
+const cell = (iv: ReturnType<typeof rowIv>, dp: number) => (iv.lo === null ? "" : ends(iv, dp, false));
+const fund = rowIv(pick(d.bias, { model: "fundamental" }));
+const lw = loop("per_call", "ledoit_wolf");
+const lwLoop = loop("ratio", "ledoit_wolf");
+const lwBias = rowIv(pick(d.bias, { model: "ledoit_wolf" }));
+// Right on held portfolios, wrong in the optimizer: the optimizer finds the model's errors.
+const steered = lwLoop.lo !== null && lwLoop.lo > 1.1 && lwBias.hi !== null && lwBias.hi < 1.05;
+const truthCall = loop("per_call", "truth");
+const slow = (lw.mean ?? 0) > 3 * (truthCall.mean ?? Infinity);
+---
+<Study title="Risk-model accuracy" current="risk-models" description="Result 5 of the openharvest study on synthetic markets: how well three fitted risk models forecast tracking error.">
+  <article class="prose">
+    <p class="kicker">Result 5 of 6</p>
+    <h1><Say f={riskModels(s)} /></h1>
+    <p class="standfirst">
+      Every portfolio the backtests held at a year end, <N v={int(portfolios)} /> in all, scored against its next <N v={int(p.eval_ahead)} /> trading days. A
+      right forecast gives a bias statistic near one: between <N v={num(lo, 2)} /> and <N v={num(hi, 2)} /> for <N v={pct(s.readings.level, 0)} /> of portfolios.
+    </p>
+
+    <Figure id="bias" title="Realized over forecast tracking error, by model" sub="Bias statistic: realized over forecast standard deviation of active return. Filled: mean over markets with 95% interval; open: every portfolio pooled" height={200} views={[{ values: [], draw: bias(rows, d.band), describe: "The bias statistic of each risk model with its 95% interval over markets, against the band a correct forecast falls in." }]}>
+      <Fragment slot="source">The shaded band is where a correct forecast's statistic falls for <N v={pct(s.readings.level, 0)} /> of portfolios.</Fragment>
+    </Figure>
+
+    <h2>Reading</h2>
+    <p>
+      The generator's own covariance is the control: it is right by construction, so its statistic shows what sampling alone does. The fundamental
+      model's mean is <N v={num(fund.mean, 2)} /> (<N v={ends(fund, 2, false)} />): above one, it forecasts too little risk; below, too much.
+      Shares of portfolios inside the band: {MODELS.map(([m], i) => <>{i > 0 ? (i === MODELS.length - 1 ? " and " : ", ") : ""}{LOWER[m]} <N v={pct(inside(m).mean, 0)} /></>)}.
+    </p>
+
+    <h2>With the model in the optimizer</h2>
+    <p>
+      A forecast that is right on average can still steer an optimizer badly, so tax_aware also traded on each model, over <N v={plural(p.risk_seeds.length, "market")} />{" "}
+      for <N v={int(p.risk_days)} /> trading days.
+    </p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Tracking error with each model in the optimizer">
+      <table class="st">
+        <thead><tr><th scope="col">Model in the optimizer</th><th scope="col">Realized tracking error, bp</th><th scope="col">Realized over forecast</th><th scope="col">Time a decision</th></tr></thead>
+        <tbody>
+          {MODELS.map(([m, name]) => (
+            <tr>
+              <td>{name}</td>
+              <td><N v={num(loop("te", m).mean, 0)} />{cell(loop("te", m), 0) ? <> <small><N v={cell(loop("te", m), 0)} /></small></> : null}</td>
+              <td><N v={num(loop("ratio", m).mean, 2)} />{cell(loop("ratio", m), 2) ? <> <small><N v={cell(loop("ratio", m), 2)} /></small></> : null}</td>
+              <td><N v={elapsed(loop("per_call", m).mean)} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    {steered ? (
+      <p>
+        On the portfolios the backtests held, Ledoit-Wolf's bias statistic is <N v={num(lwBias.mean, 2)} />: if anything it forecast a little
+        too much risk. Traded on, it forecast too little: realized tracking error came to <N v={num(lwLoop.mean, 2)} /> times the forecast. An
+        optimizer seeks out the portfolios whose risk its model understates, so a model's errors cost more once it is traded on than when it
+        only scores portfolios chosen by something else.
+      </p>
+    ) : null}
+    <p>
+      Ledoit-Wolf is a full covariance with no factor structure: the optimizer takes <N v={elapsed(lw.mean)} /> a decision with it against{" "}
+      <N v={elapsed(truthCall.mean)} /> with the generator's factor model{slow ? ", which is why this part of the study is short" : ""}.
+    </p>
+
+    <h2>Method</h2>
+    <p class="method">
+      The fundamental model regresses each day's returns on a market factor, the sectors and four price styles (size, beta, momentum, residual volatility); principal components uses ten factors over two
+      years; Ledoit-Wolf shrinks the sample covariance of the last year. Each uses only data up to the day it forecasts from. The bias statistic is the
+      standard deviation of daily active return over its forecast. <a href="/study/methods/">Methods</a> gives the definitions.
+    </p>
+
+    <Reproduce name="risk_accuracy" manifest={r.manifest} />
+  </article>
+  <aside class="facts" aria-label="Key figures">
+    <h2>Key figures</h2>
+    <dl>
+      {MODELS.map(([m, name]) => (
+        <><dt>{name}</dt><dd><N v={num(rowIv(pick(d.bias, { model: m })).mean, 2)} /><small><N v={ends(rowIv(pick(d.bias, { model: m })), 2, false)} /></small></dd></>
+      ))}
+    </dl>
+    <h2>Design</h2>
+    <p>Portfolios from results 1, 3 and 4; <N v={int(p.seeds.length)} /> markets.</p>
+  </aside>
+</Study>

@@ -12,6 +12,11 @@ import { gzipSync } from "node:zlib";
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const LIMITS = { script: 200 * 1024, css: 24 * 1024, html: 8 * 1024, lazy: 160 * 1024 };
+// Study pages carry their figures as SVG in the HTML and run no island: the
+// page is the figure. Script is the theme switch alone.
+// html: the largest full-data page was 13.9 KB gzip (2026-12-21); 24 KB leaves room.
+const STUDY = { script: 60 * 1024, css: 8 * 1024, html: 24 * 1024, lazy: 0 };
+const limitsFor = (name) => (name.startsWith("/study") ? STUDY : LIMITS);
 
 const gz = (buf) => gzipSync(buf, { level: 9 }).length;
 const kb = (n) => (n / 1024).toFixed(1).padStart(7) + " KB";
@@ -68,21 +73,24 @@ for (const page of pages()) {
   for (const url of lazySeen) if (!seen.has(url)) lazySize += gz(read(url));
   for (const url of lazySeen) if (!seen.has(url)) lazyAll.add(url);
   const htmlSize = gz(Buffer.from(html));
-  const over = script > LIMITS.script || css > LIMITS.css || htmlSize > LIMITS.html || lazySize > LIMITS.lazy;
+  const L = limitsFor(name);
+  const over = script > L.script || css > L.css || htmlSize > L.html || lazySize > L.lazy;
   failed ||= over;
   rows.push({ name: name === "/" ? "/ (account)" : name, script, raw, css, html: htmlSize, lazy: lazySize, files: seen.size, over });
 }
 
-console.log("page            initial script       raw   files        css       html   on demand");
+console.log("page                  initial script       raw   files        css       html   on demand");
 for (const r of rows.sort((a, b) => a.name.localeCompare(b.name))) {
-  console.log(`${r.name.padEnd(14)} ${kb(r.script)}${kb(r.raw)} ${String(r.files).padStart(7)} ${kb(r.css)} ${kb(r.html)} ${kb(r.lazy)}${r.over ? "   OVER" : ""}`);
+  console.log(`${r.name.padEnd(20)} ${kb(r.script)}${kb(r.raw)} ${String(r.files).padStart(7)} ${kb(r.css)} ${kb(r.html)} ${kb(r.lazy)}${r.over ? "   OVER" : ""}`);
 }
-console.log(`limits         ${kb(LIMITS.script)}                    ${kb(LIMITS.css)} ${kb(LIMITS.html)} ${kb(LIMITS.lazy)}`);
+console.log(`limits               ${kb(LIMITS.script)}                    ${kb(LIMITS.css)} ${kb(LIMITS.html)} ${kb(LIMITS.lazy)}`);
+console.log(`study limits         ${kb(STUDY.script)}                    ${kb(STUDY.css)} ${kb(STUDY.html)} ${kb(STUDY.lazy)}`);
 console.log("\nchunks loaded on demand:");
 for (const url of [...lazyAll].sort()) console.log(`  ${url.padEnd(40)} ${kb(gz(read(url)))}`);
 let fonts = 0;
-for (const name of readdirSync(join(dist, "fonts"))) if (name.endsWith(".woff2")) fonts += statSync(join(dist, "fonts", name)).size;
-console.log(`\nfonts (woff2, six files, already compressed): ${kb(fonts)}`);
+let fontFiles = 0;
+for (const name of readdirSync(join(dist, "fonts"))) if (name.endsWith(".woff2")) (fonts += statSync(join(dist, "fonts", name)).size), (fontFiles += 1);
+console.log(`\nfonts (woff2, ${fontFiles} files, already compressed): ${kb(fonts)}`);
 if (failed) {
   console.error("\nA bundle is over its limit.");
   process.exit(1);

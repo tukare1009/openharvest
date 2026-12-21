@@ -1,0 +1,85 @@
+---
+import N from "../../../components/study/N.astro";
+import Study from "../../../layouts/Study.astro";
+import { int, money, num, pct } from "../../../lib/format";
+import { site } from "../../../study/load";
+import { bps } from "../../../study/words";
+
+const s = site();
+const p = s.design.preset;
+const cal = s.results.calibration.data.table.base;
+const a = s.amounts;
+const years = p.horizon / 252;
+const marketYears = p.market_days / 252;
+const range = (key: string, f: (x: number) => string) => {
+  const c = cal[key];
+  return c ? `${f(c.mean)} (${f(c.min)} to ${f(c.max)})` : "";
+};
+---
+<Study single title="Methods" current="methods" description="How the openharvest study was designed and measured: markets, strategies, grids and statistics.">
+  <article class="prose">
+    <p class="kicker">Methods</p>
+    <h1>How the study was run</h1>
+    <p class="standfirst">
+      The design was written and committed before any of it ran. The full write-up, with every table, is <code>docs/study.md</code> in the
+      repository; this page gives the parts a reader needs to judge a figure.
+    </p>
+
+    <h2>Markets</h2>
+    <p>
+      Each market is one draw of the project's generator: <N v={int(p.n_index)} /> stocks in a cap-weighted index rebuilt every quarter, followed for{" "}
+      <N v={num(marketYears, 0)} /> years. Daily returns come from a market factor, sector factors and each stock's own noise, all normal and
+      independent from day to day. Stocks pay dividends, split, merge, spin off and fail at set rates a year. On these markets the index's volatility
+      is <N v={range("index_vol", (x) => pct(x, 1))} /> a year and the median stock's <N v={range("stock_vol_median", (x) => pct(x, 0))} />; the mean pairwise
+      correlation of daily returns is <N v={range("pair_corr_mean", (x) => num(x, 2))} />.
+    </p>
+    <p>
+      There are <N v={int(p.seeds.length)} /> markets. A market is the independent unit: runs on one market share its path, so every interval is taken
+      over markets, after averaging within each.
+    </p>
+
+    <h2>Accounts and strategies</h2>
+    <p>
+      Each account opens with <N v={money(a.initial_cash)} /> in cash, trades weekly at <N v={bps(a.cost)} /> of each trade's value, and pays tax from the
+      account each April. Short-term gains are taxed at <N v={pct(s.tax.short_term, 1)} />, long-term gains and qualified dividends at{" "}
+      <N v={pct(s.tax.long_term, 1)} />. Under the netted convention, net losses offset <N v={money(s.tax.loss_cap)} /> of ordinary income a year and the rest
+      is carried forward; under the unlimited convention every loss is used at once.
+    </p>
+    <ul>
+      <li><b>tax_aware</b> chooses trades with an optimizer that trades tracking error against tax and cost.</li>
+      <li><b>threshold</b> sells any lot down by more than a set share, unless that would be a wash sale, and spends cash toward the index weights.</li>
+      <li><b>no_harvest</b> buys the index and sells only what leaves it: the baseline.</li>
+      <li><b>index_tracker</b> holds the index's weights exactly, selling whatever that takes.</li>
+    </ul>
+    <p>
+      Wash sales are applied: a loss is disallowed when the same stock is bought within <N v={int(a.wash_days)} /> days before or after the sale, and the loss moves into the new lot's basis.
+    </p>
+
+    <h2>The measures</h2>
+    <p>
+      The advantage of a strategy over a baseline is the difference in the log of their end values, over the years run, in basis points a year.{" "}
+      <b>Before liquidation</b> the end value is the account less the tax owed on what it has realized. <b>After liquidation</b> every lot is sold on the
+      last day and the tax paid, which is the value an investor could take out. The second is the headline: harvesting defers tax, and deferral
+      is worth less than it looks until the deferred tax is counted.
+    </p>
+    <p>
+      The pre-tax part compares time-weighted returns; the tax part is the rest. Running the same markets with short-term gains taxed at the
+      long-term rate splits the tax part into what the gap between the two rates gives and what deferral alone gives.
+    </p>
+
+    <h2>Intervals and readings</h2>
+    <p>
+      Each figure gives the mean over markets with a <N v={pct(s.readings.level, 0)} /> t-interval, checked against a bootstrap of <N v={int(s.readings.boot)} /> draws over markets. An interval that holds zero
+      is read as "cannot be told from zero"; one inside plus or minus <N v={int(s.readings.negligible_bp)} /> bp a year as "negligible". These readings were fixed in advance, and the
+      titles on the result pages follow them.
+    </p>
+
+    <h2>Grids</h2>
+    <p>
+      Runs of <N v={num(years, 0)} /> years start on <N v={int(p.starts)} /> dates a quarter apart. Name caps of <N v={p.caps.map((c) => int(c)).join(", ")} />.
+      Costs of <N v={[a.costs[0] ?? 0, a.cost, a.costs[1] ?? 0].map((c) => bps(c)).join(", ")} />. Risk aversions for onboarding of{" "}
+      <N v={p.aversions.map((x) => int(x)).join(", ")} />. In all <N v={int(s.design.runner_runs)} /> runs through the study runner, <N v={int(s.design.onboarding_runs)} />{" "}
+      onboarding runs and <N v={int(s.design.risk_runs)} /> runs with fitted risk models in the optimizer.
+    </p>
+  </article>
+</Study>

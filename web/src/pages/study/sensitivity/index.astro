@@ -1,0 +1,95 @@
+---
+import Figure from "../../../components/study/Figure.astro";
+import N from "../../../components/study/N.astro";
+import Reproduce from "../../../components/study/Reproduce.astro";
+import Say from "../../../components/study/Say.astro";
+import Study from "../../../layouts/Study.astro";
+import { int, num, pct } from "../../../lib/format";
+import { costs as costFigure, rowIv, type CostSeries } from "../../../study/figures";
+import { costKey, sensitivity } from "../../../study/findings";
+import { pick, site } from "../../../study/load";
+import { bp, bps, ends } from "../../../study/words";
+
+const s = site();
+const r = s.results.sensitivity;
+const d = r.data;
+const p = s.design.preset;
+const all = [s.amounts.costs[0] ?? 0, s.amounts.cost, s.amounts.costs[1] ?? 0];
+const keys = all.map(costKey);
+const label = (c: number) => (c === 0 ? "none" : bps(c));
+const STRATS: [string, string, string][] = [
+  ["tax_aware", "tax_aware", "var(--series-1)"],
+  ["threshold", "threshold", "var(--series-2)"],
+  ["index_tracker", "index_tracker", "var(--series-4)"],
+];
+const series: CostSeries[] = STRATS.map(([key, name, colour]) => ({
+  key,
+  label: name,
+  colour,
+  rows: all.map((c) => ({ cost: label(c), iv: rowIv(pick(d.costs["a_post"] ?? [], { strategy: key, cost: costKey(c) })) })),
+}));
+const shift = (strategy: string, cost: number) => rowIv(pick(d.cost_shift, { strategy, cost: costKey(cost) }));
+const high = all[2] as number;
+const low = all[0] as number;
+const exits = (m: string) => rowIv(pick(d.exits[m] ?? [], { strategy: "tax_aware" }));
+const capName = d.cap_name;
+const capTe = (c: number) => rowIv(pick(d.cap["te"] ?? [], { strategy: capName, cost: costKey(c) }));
+const capA = (c: number) => rowIv(pick(d.cap["a_post"] ?? [], { strategy: capName, cost: costKey(c) }));
+const thrLoses = Math.abs(shift("threshold", high).mean ?? 0) > Math.abs(shift("tax_aware", high).mean ?? 0);
+const decayAt = (c: number) => ({ mean: r.numbers[`H6.decay${costKey(c)}.mean`] as number | null, lo: r.numbers[`H6.decay${costKey(c)}.lo`] as number | null, hi: r.numbers[`H6.decay${costKey(c)}.hi`] as number | null });
+const decaySpread = Math.max(...all.map((c) => decayAt(c).mean ?? 0)) - Math.min(...all.map((c) => decayAt(c).mean ?? 0));
+const decaySteady = decaySpread < 0.05;
+---
+<Study title="Sensitivity" current="sensitivity" description="Result 6 of the openharvest study on synthetic markets: how the findings move with trading costs, and with exits from the index.">
+  <article class="prose">
+    <p class="kicker">Result 6 of 6</p>
+    <h1><Say f={sensitivity(s)} /></h1>
+    <p class="standfirst">
+      The same markets run again at each trading cost, from the first start date. Each change is paired by market, which takes out most of the
+      noise between markets.
+    </p>
+
+    <Figure id="costs" title="The after-tax advantage at each trading cost" sub="Over no_harvest, after liquidation, bp a year; mean over markets with 95% intervals" height={280} views={[{ values: [], draw: costFigure(series, all.map(label), 280), describe: "After-tax advantage over no_harvest of three strategies at each trading cost, means over markets with 95% intervals." }]} source="Cost is charged on the value of every trade, both sides." />
+
+    <h2>Reading</h2>
+    <p>
+      Against the <N v={bps(s.amounts.cost)} /> base, a cost of <N v={bps(high)} /> changes tax_aware's advantage by <N v={bp(shift("tax_aware", high).mean, 1)} /> a year
+      (<N v={ends(shift("tax_aware", high), 1)} />) and the threshold rule's by <N v={bp(shift("threshold", high).mean, 1)} /> (<N v={ends(shift("threshold", high), 1)} />).
+      With no cost the changes are <N v={bp(shift("tax_aware", low).mean, 1)} /> and <N v={bp(shift("threshold", low).mean, 1)} />.{" "}
+      {thrLoses ? "tax_aware weighs each trade's cost against its benefit and the threshold rule does not, and the threshold rule gives up more as costs rise." : "Although tax_aware weighs each trade's cost against its benefit and the threshold rule does not, tax_aware gives up more here: it trades more, to track the index as well as to harvest."}
+    </p>
+    <p>
+      {decaySteady ? "Costs barely move the decay of result 2" : "Costs change the decay of result 2"}: the second half of a run finds <N v={pct(decayAt(low).mean, 0)} /> of the first half's losses with no cost,{" "}
+      <N v={pct(decayAt(s.amounts.cost).mean, 0)} /> at the base and <N v={pct(decayAt(high).mean, 0)} /> at <N v={bps(high)} />. With at most <N v={int(p.cap_cost)} /> names,
+      tracking error is <N v={num(capTe(s.amounts.cost).mean, 0)} /> bp at the base cost and <N v={num(capTe(high).mean, 0)} /> bp at <N v={bps(high)} />; the after-tax
+      advantage, <N v={bp(capA(s.amounts.cost).mean, 1)} /> and <N v={bp(capA(high).mean, 1)} />.
+    </p>
+
+    <h2>Exits from the index</h2>
+    <p>
+      Real indexes lose members to mergers, delistings and failures, and a sold or worthless position is a realized gain or loss the account did not
+      choose. The base markets include such exits. Run on markets drawn with none, tax_aware's advantage is <N v={bp(exits("a_post").mean, 1)} />{" "}
+      (<N v={ends(exits("a_post"), 1)} />) against <N v={bp(exits("a_base").mean, 1)} /> with them. The markets differ in more than their exits, so the difference,{" "}
+      <N v={bp(exits("diff").mean, 1)} /> (<N v={ends(exits("diff"), 1)} />), is a rough guide and not a paired comparison. This is the placeholder for the
+      survivorship test the real-data run needs, where a store holding only today's survivors would leave every exit out.
+    </p>
+
+    <h2>Method</h2>
+    <p class="method">
+      Each cost is a share of every trade's value, paid in cash. The exits comparison uses the same seeds with the generator's delisting and
+      failure rates set to zero. <a href="/study/methods/">Methods</a> gives the definitions.
+    </p>
+
+    <Reproduce name="sensitivity" manifest={r.manifest} />
+  </article>
+  <aside class="facts" aria-label="Key figures">
+    <h2>Key figures</h2>
+    <dl>
+      <dt>tax_aware, change at <N v={bps(high)} /></dt><dd><N v={bp(shift("tax_aware", high).mean, 1)} /><small><N v={ends(shift("tax_aware", high), 1)} /></small></dd>
+      <dt>threshold, change at <N v={bps(high)} /></dt><dd><N v={bp(shift("threshold", high).mean, 1)} /><small><N v={ends(shift("threshold", high), 1)} /></small></dd>
+      <dt>No exits less exits</dt><dd><N v={bp(exits("diff").mean, 1)} /><small><N v={ends(exits("diff"), 1)} /></small></dd>
+    </dl>
+    <h2>Design</h2>
+    <p><N v={int(p.seeds.length)} /> markets at each of <N v={int(keys.length)} /> costs; one start date.</p>
+  </aside>
+</Study>

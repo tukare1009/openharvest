@@ -12,6 +12,7 @@ One topic per note. Edit in place when facts change.
 - [app.md](app.md): API and workbench: how to run, fixtures, budgets as measured, gaps
 - [backtest.md](backtest.md): engine day order, stated rules, study runner, measured numbers, gaps
 - [risk.md](risk.md): risk model layout, commands, guards on real data, measured numbers, gaps
+- [study.md](study.md): M8 study commands, presets, number tracing, moving to real data
 
 Reader-facing docs live one level up: [design](../design.md),
 [data](../data.md), [optimizer](../optimizer.md), [backtest](../backtest.md), [risk model](../risk-model.md), [contracts](../contracts.md), [plan](../plan.md), [engineering standard](../engineering.md),

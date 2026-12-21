@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 from ..backtest import proc
+from . import commands as m8
 from .grid import PRESETS, StudySpec
 from .runner import StudyError, collect, load_spec, run_study, status
 
@@ -68,9 +69,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="collect the finished runs even if others are missing, failed or damaged",
     )
+    m8.add_commands(commands)
     args = parser.parse_args(argv)
 
     try:
+        if m8.handles(args.command):
+            return m8.main(args)
         if args.command == "spec":
             print(json.dumps(_spec(args, None).to_json(), indent=1))
             return 0

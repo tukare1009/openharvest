@@ -17,6 +17,7 @@
     "size": "node scripts/size.mjs",
     "e2e": "playwright test",
     "screens": "playwright test --config playwright.screens.config.ts",
+    "screens:study": "playwright test --config playwright.study.config.ts",
     "fixtures": "cd .. && uv run --extra api python -m openharvest.api.fixtures --out web/.fixtures-e2e --preset small",
     "fixtures:review": "cd .. && uv run --extra api python -m openharvest.api.fixtures --out web/.fixtures --preset review",
     "serve": "cd .. && uv run --extra api python -m openharvest.api --runs web/.fixtures --web web/dist",
@@ -39,6 +40,7 @@
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "linkedom": "^0.18.15",
     "openapi-typescript": "^7.13.0",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"

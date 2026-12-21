@@ -1,0 +1,82 @@
+---
+// The study site's page: a top navigation, the article and its side column,
+// one foot line. No island: the figures are drawn at build time and the only
+// script is the theme switch.
+import "../styles/study.css";
+import { site } from "../study/load";
+import { PAGES } from "../study/pages";
+
+interface Props {
+  title: string;
+  current: string;
+  description: string;
+  /** No side column. */
+  single?: boolean;
+}
+const { title, current, description, single = false } = Astro.props;
+const s = site();
+const caveats = s.evidence_caveats;
+const synthetic = s.market === "synthetic";
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <title>{title} · openharvest study</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/ibm-plex-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-serif-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <script is:inline>
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem("theme"); } catch (e) {}
+        if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.className = "theme-" + t;
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <nav class="study-nav" aria-label="Study">
+      <div class="in">
+        <a class="home" href="/study/" aria-current={current === "index" ? "page" : undefined}>openharvest study</a>
+        <ol>
+          {PAGES.map((p) => (
+            <li><a href={`/study/${p.slug}/`} aria-current={p.slug === current ? "page" : undefined}>{p.nav}</a></li>
+          ))}
+        </ol>
+        <button class="theme" type="button" data-theme-toggle><span class="to-dark">Dark theme</span><span class="to-light">Light theme</span></button>
+      </div>
+    </nav>
+    {caveats.length > 0 ? (
+      <div class="caveat-wrap"><p class="caveat" role="note"><strong>Evidence caveat.</strong> {caveats.join(" ")}</p></div>
+    ) : null}
+    <main id="main" class:list={["study-body", { single }]}>
+      <slot />
+    </main>
+    <footer class="study-foot">
+      <div class="in">
+        <span>
+          {synthetic ? "Every figure here comes from simulated markets, not real ones. " : ""}Not tax advice.
+        </span>
+        <span>Built <time datetime={s.built}>{s.built.slice(0, 10)}</time> from code <code>{s.code.git_sha.slice(0, 7)}</code>{s.code.dirty ? " with uncommitted changes" : ""}, preset {s.preset}.</span>
+      </div>
+    </footer>
+    <script is:inline>
+      (function () {
+        var b = document.querySelector("[data-theme-toggle]");
+        if (!b) return;
+        var root = document.documentElement;
+        b.addEventListener("click", function () {
+          var next = root.className === "theme-dark" ? "light" : "dark";
+          root.className = "theme-" + next;
+          try { localStorage.setItem("theme", next); } catch (e) {}
+        });
+      })();
+    </script>
+  </body>
+</html>
