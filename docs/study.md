@@ -795,7 +795,8 @@ or a pre-registered definition.
   replaced: that a third of the account in losses was worthless at the end,
   that the `unlimited` bound is that carry-forward counted in full, that
   result 4 shows no trade-off, and that deposits make no clear difference.
-- **Code versions.** The runner grid ran at commit `82cc6ff`; the custom runs
+- **Code versions.** These commits are in the private original of this
+  repository (`docs/plan.md`, "Publication"). The runner grid ran at commit `82cc6ff`; the custom runs
   (results 4 and 5b) at a later commit whose only changes are in the study
   package, which they need. The engine, ledger, optimizer and risk model are
   the same for both. Each figure's manifest lists the code of its runs.

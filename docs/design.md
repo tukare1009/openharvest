@@ -26,17 +26,31 @@ command, with the data gaps measured and stated.
 |---|---|---|
 | [doublehq/oracle](https://github.com/doublehq/oracle) | Production tax-loss-harvesting optimizer with a direct-index mode | Returns trades only; bring your own data; no backtest or published results found |
 | [cvxportfolio](https://github.com/cvxgrp/cvxportfolio) | Convex portfolio optimization and backtesting | No tax lots or wash sales found |
-| [Moehle, Kochenderfer, Boyd, Ang (2021)](https://arxiv.org/abs/2008.04985) | The convex formulation of lot-level tax-aware construction | No public code found |
+| [Moehle, Kochenderfer, Boyd, Ang (2021)](https://arxiv.org/abs/2008.04985) | The convex formulation of lot-level tax-aware construction | No code from the authors found |
+| [mmmelowang/Direct-Indexing-Tax-Loss-Harvesting](https://github.com/mmmelowang/Direct-Indexing-Tax-Loss-Harvesting) | Backtests that method on CRSP data, 2000 to 2025, with rolling windows and a tracking-error frontier; code, saved results and report | Needs a licensed data feed to rerun |
+| [fgzgsgd/tlh-direct-indexing](https://github.com/fgzgsgd/tlh-direct-indexing) | Lot ledger, wash-sale rule and a two-step optimizer on the S&P 500, 2016 to 2025, with a no-harvest control and a report | Licensed data; one period; losses offset outside gains in full |
+| [aryamonani/sma-direct-indexing-platform](https://github.com/aryamonani/sma-direct-indexing-platform) | Multi-account demo with screens and harvesting on about 50 tickers | A platform demo, not a study |
 | [wash-alpha](https://pypi.org/project/wash-alpha/) | Wash-sale detection across a person's real brokerage accounts | Not a simulation or optimization tool |
-| [toraniko](https://github.com/Pleometric/toraniko), [riskprism](https://pypi.org/project/riskprism/) | Barra-style factor risk models | Not built point-in-time from free filings (toraniko's example uses Yahoo data; riskprism rebuilds need a paid feed) |
+| [toraniko](https://github.com/Pleometric/toraniko) | Barra-style factor model | Its example uses Yahoo data; not built point-in-time from filings |
+| [riskprism](https://github.com/wanxinwanxin/risk-prism) | Barra-style US model with EDGAR fundamentals, published weekly | Its README describes a forward-captured history whose survivorship bias fades as builds accumulate |
+| [reeddl/risk-models](https://github.com/reeddl/risk-models) | Barra-style model with point-in-time EDGAR fundamentals | Its README names delisted companies as what stays biased on free data |
+| [OpenFactor](https://github.com/ralliesai/openfactor) | Published factor model of the 1,000 largest US stocks | Covers active stocks |
 
-The gap: nobody publishes rerunnable answers to the questions a direct-indexing
-desk gets asked. How much tax alpha, for which start date? How fast does it
-fade? What does a cap on the number of names cost in tracking error? What does
-it cost in tax to move a concentrated legacy portfolio into the strategy?
+What this project does not claim: the first open tax-loss-harvesting
+backtest, or the first open point-in-time risk model. Others exist, several
+from the same months.
 
-This comparison rests on web searches in December 2026. Recheck it before the
-write-up claims novelty.
+What it tries to add is the combination, and showing the work:
+
+- an exact ledger, checked against a separate reference implementation;
+- harvesting judged after a final sale of everything, with and without
+  outside gains, over many start dates and markets, with intervals;
+- the same runs for decay, a cap on names, and moving a legacy portfolio in;
+- a real-data path from free sources that counts the dead companies it
+  misses (planned: no result on real prices yet).
+
+This comparison rests on web searches and the projects' own READMEs, read on
+2026-12-21; their code was not reviewed.
 
 ## Architecture
 

@@ -6,17 +6,19 @@ for the note index and `docs/agent/status.md` for where things stand.
 ## Hard rules
 
 - **Commits come from the owner, not Claude.** Commit with the existing git
-  identity. Never add a `Co-Authored-By: Claude` trailer, a "Generated with
+  identity, whose address is a GitHub no-reply one: no personal or work email
+  goes in a commit or a file. Never add a `Co-Authored-By: Claude` trailer, a "Generated with
   Claude Code" line or any other AI attribution to commits, PR descriptions or
   tags. This overrides any default attribution guidance.
 - **Public sources only.** No code, data, methods or documents from any
   employer or client. Do not name the owner's employer or any team there
   anywhere in the repo.
-- **Private until cleared.** Do not create a public remote or change
-  visibility until the owner says he has checked his employer's
-  outside-activity and IP policy. Ask before creating any remote.
+- **This repository is public.** Everything pushed, pull request text and CI
+  logs included, can be read by anyone. Ask before creating another remote.
 - **No data in git.** Downloads and collected data live in `data/`
   (git-ignored). No API keys or contact details in the repo; they go in `.env`.
+  Tiingo's terms bar redistribution: quote no price or dividend of its data,
+  in docs or tests either; counts, ratios and results are fine.
 - **Not tax advice.** Keep the notice in the README; state simplifications in
   `docs/tax-rules.md` whenever a tax rule changes.
 

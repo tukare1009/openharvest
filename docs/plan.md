@@ -215,7 +215,7 @@ write-up traces to a run manifest.
   network source, fill the disk. Each must fail loudly and recover.
 - Dependency audit and licence check. Install and quick-start tested on
   Windows, macOS and Linux.
-- The "before the repo goes public" list below.
+- The publication checks below, again.
 
 ## Order of work
 
@@ -249,7 +249,6 @@ owner's.
 | Pay for a price-data plan for a month or two | Stay on the free tier; backfill index members first | The free tier's symbol cap (to verify) is the main schedule risk; a paid month could turn a wait of months into days |
 | How many sessions run at once | One stream session plus the lead (owner, 2026-12-11) | More is faster and uses the usage allowance faster |
 | Backup location for collected data | None yet | Nightly snapshots cannot be re-created |
-| Employer policy check | Not confirmed; repo stays private | Gates going public |
 | UI design brief | Needs sign-off before screens are built | Rework is expensive after that |
 
 ## Risks
@@ -265,11 +264,17 @@ owner's.
 | Parallel sessions collide | Merge conflicts, broken main | File ownership, contracts first, required CI on every pull request |
 | Novelty claim wrong | Prior-art recheck | Recheck before the write-up; reword to what is actually new |
 
-## Before the repo goes public
+## Publication
 
-- The owner confirms an employer outside-activity and IP policy check.
-- There is a first real result to show (M3 at the earliest).
-- Recheck the prior-art comparison in [design.md](design.md).
-- Confirm no source's terms are breached by any published figure or table.
-- Tax-rule citations checked; "not tax advice" notice in the README.
-- Commit history scanned for keys, contact details and employer names.
+The repository went public in December 2026 with results on synthetic markets
+only; the owner cleared it. Checked before that, and again before the
+real-data results are added:
+
+- The prior-art comparison in [design.md](design.md).
+- No price or dividend of a source that bars redistribution is quoted.
+- Tax-rule citations carry a status; the README says this is not tax advice.
+- Files, commit history and CI logs hold no keys or contact details.
+
+The history was rewritten once, for publication, to remove contact details
+and a few quoted vendor prices. Pull requests from before then, and the
+commits that run manifests name, are in the private original.

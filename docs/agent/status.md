@@ -124,8 +124,6 @@ default is still one.
 
 ## Open questions for the owner
 
-- Employer outside-activity and IP policy check: not confirmed. The repo
-  stays private until it is.
 - Optional: one month of EODHD ($19.99) to recover large dead companies whose
   ticker was reused (its `_old` symbols are unverified).
 - Optimizer defaults were set by the lead at the M5 merge (risk aversion 100,
@@ -158,9 +156,8 @@ snapshot (about 0.8 MB) also counts against the 2 GB.
   with the editor, not with inline shell patches.
 - `www.sec.gov` rejects clients with no declared contact; `data.sec.gov` does not.
 - Stooq is behind a browser check. Do not try to get around it.
-- GitHub will not protect `main` on a private repository on the free plan
-  (checked 2026-12-18). Until the repo is public, the rule is kept by
-  convention: no direct pushes to `main`, merge only pull requests with green CI.
+- No direct pushes to `main`; merge only pull requests with green CI.
+- Pull request numbers up to 23 in these notes are the private original's.
 - `benchmarks/baseline.json` is per machine and git-ignored. Do not run tests
   or other heavy work while a benchmark is recording.
 - `docs/contracts.md` is generated; a test fails if it drifts from `schemas.py`.
