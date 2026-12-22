@@ -26,11 +26,19 @@ const trk = get("a_post", "netted", { strategy: "tax_aware", baseline: "index_tr
 const carry = rowIv(pick(d.carry, { ...ta, convention: "netted" }));
 const b1 = (x: number | null) => bp(x, 1);
 const pre = get("pre_tax", "netted");
-const drag = (v: "cash_share" | "cost_a_year", strategy: string) => rowIv(pick(d.drags?.[v] ?? [], { strategy }));
-const cost = drag("cost_a_year", "tax_aware");
-const costBase = drag("cost_a_year", "no_harvest");
-const cash = drag("cash_share", "tax_aware");
-
+const tax = get("tax_part", "netted");
+const after = rowIv(pick(d.carry_after, { ...ta, convention: "netted" }));
+const versus = (v: keyof typeof d.split_versus) => rowIv(pick(d.split_versus[v], { strategy: "tax_aware" }));
+const alone = (v: keyof typeof d.split_index, strategy: string) => rowIv(pick(d.split_index[v], { strategy }));
+const trackerTe = rowIv(pick(d.tracking_error, { strategy: "index_tracker" }));
+const synthetic = s.market === "synthetic";
+const SPLIT: [keyof typeof d.split_versus, string][] = [
+  ["cost", "Trading cost"],
+  ["cash", "Cash held"],
+  ["held", "What was held"],
+  ["compounding", "Compounding"],
+  ["total", "Pre-tax part"],
+];
 
 const starts = (conv: string): StartRow[] =>
   d.start_dates.map((iso, k) => ({
@@ -97,29 +105,54 @@ const corrWords =
       embedded; selling everything on the last day pays it, and the advantage falls from <N v={b1(h1pre.mean)} /> to <N v={b1(h1.mean)} /> a year.
       {" "}{h1.ahead !== undefined ? <>The harvester was ahead after liquidation in <N v={ahead(h1)} />.</> : null}
     </p>
-    <p>
-      Where losses offset ordinary income without a cap, the advantage is <N v={b1(unl.mean)} /> a year after liquidation
-      (<N v={ends(unl, 1)} />) and <N v={b1(unlPre.mean)} /> before. The cap of the netted convention is what holds the first
-      figure down: at the end, losses worth <N v={pct(carry.mean, 1)} /> of the opening account are still carried forward unused.
-    </p>
     {corrWords ? <p>{corrWords} The correlation across runs is <N v={num(corr, 2)} />.</p> : null}
+
+    <h2>How much of it is chance</h2>
     <p>
-      The plain threshold rule gets <N v={b1(thr.mean)} /> (<N v={ends(thr, 1)} />). Against an account that tracks the index
-      exactly and never harvests, tax_aware gets <N v={b1(trk.mean)} /> (<N v={ends(trk, 1)} />).
+      The tax part is a gain of <N v={b1(tax.mean)} /> (<N v={ends(tax, 1)} />). The pre-tax part, <N v={b1(pre.mean)} />, is what decides the sign.
+      {synthetic ? " Every stock here has the same expected return, so what an account holds can earn nothing on average: only trading cost and idle cash are real losses, and the rest is luck of the draw." : null}
     </p>
-    {cost.mean !== null && cash.mean !== null ? (
-      <p>
-        Every stock here has the same expected return, so on average a harvester can only lose before tax: by its trading
-        costs, by the cash it holds, and by chance. Before tax tax_aware trailed by <N v={`${num(Math.abs(pre.mean ?? 0), 1)} bp`} />{" "}
-        (<N v={ends(pre, 1)} />). From the first start date it paid <N v={num(cost.mean, 1)} /> bp of the account a
-        year in trading costs, against <N v={num(costBase.mean, 1)} /> bp for the account that never harvests, and
-        held <N v={num(cash.mean, 0)} /> bp of it in cash on average.
-      </p>
-    ) : null}
+    <div class="table-wrap" tabindex="0" role="region" aria-label="What the pre-tax part is made of">
+      <table class="st">
+        <thead><tr><th scope="col">tax_aware less no_harvest, bp a year</th><th scope="col">Mean</th><th scope="col">95% interval</th></tr></thead>
+        <tbody>
+          {SPLIT.map(([key, name]) => (
+            <tr><td>{name}</td><td><N v={num(versus(key).mean, 1)} /></td><td><N v={ends(versus(key), 1)} /></td></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Taking out what was held leaves <N v={b1(versus("adjusted").mean)} /> a year after tax (<N v={ends(versus("adjusted"), 1)} />).
+      This split was made after the data were seen; the figure at the top is the one fixed in advance. Compounding is what a
+      difference in variance does to growth.
+    </p>
+
+    <h2>What the losses were worth</h2>
+    <p>
+      Netted losses count only against the account's own gains, and an account that never harvests realizes few. Before liquidation, losses
+      worth <N v={pct(carry.mean, 0)} /> of the opening account are carried forward unused. Selling everything realizes gains that use most of
+      them, and <N v={pct(after.mean, 1)} /> (<N v={`${pct(after.lo, 1)} to ${pct(after.hi, 1)}`} />) is left with no value.
+    </p>
+    <p>
+      Unlimited is the other end: the investor has gains of the same kind elsewhere, without limit, so every loss is refunded at its own rate
+      at once. The advantage is then <N v={b1(unl.mean)} /> a year after liquidation (<N v={ends(unl, 1)} />) and <N v={b1(unlPre.mean)} /> before.
+      Most of it is the gap between the short-term rate a loss is refunded at and the long-term rate its gain is taxed at
+      later: <N v={b1(dec("rate_arbitrage", "unlimited").mean)} /> of <N v={b1(dec("a_post", "unlimited").mean)} /> from the first start date.
+    </p>
+
+    <h2>Against other rules</h2>
+    <p>
+      The plain threshold rule gets <N v={b1(thr.mean)} /> (<N v={ends(thr, 1)} />) over the same baseline. Against an account that trades to the
+      index weights every week and ignores tax, tax_aware gets <N v={b1(trk.mean)} /> (<N v={ends(trk, 1)} />). That flatters it: the tracker,
+      whose tracking error is <N v={`${num(trackerTe.mean, 0)} bp`} />, cannot make trades under <N v={money(s.amounts.min_trade)} />, so it
+      held <N v={`${num(alone("cash_share", "index_tracker").mean, 0)} bp`} /> of the account in cash and lost <N v={`${num(Math.abs(alone("cash", "index_tracker").mean ?? 0), 1)} bp`} /> a
+      year by it, against <N v={`${num(Math.abs(alone("cash", "tax_aware").mean ?? 0), 1)} bp`} /> for tax_aware.
+    </p>
 
     <Figure
       id="parts"
-      title="Where the advantage comes from"
+      title="The advantage in parts, with the tax part by source"
       sub="tax_aware over no_harvest for runs from the first start date, bp a year, with 95% intervals"
       height={236}
       groups={[{ name: "conv", legend: "Losses", options: conventions }]}
@@ -145,6 +178,7 @@ const corrWords =
     <h2>Key figures</h2>
     <dl>
       <dt>After liquidation</dt><dd><N v={b1(h1.mean)} /><small><N v={ends(h1, 1)} /></small></dd>
+      <dt>Less what was held (post hoc)</dt><dd><N v={b1(versus("adjusted").mean)} /><small><N v={ends(versus("adjusted"), 1)} /></small></dd>
       <dt>Before liquidation</dt><dd><N v={b1(h1pre.mean)} /><small><N v={ends(h1pre, 1)} /></small></dd>
       <dt>Unlimited losses, after liquidation</dt><dd><N v={b1(unl.mean)} /><small><N v={ends(unl, 1)} /></small></dd>
       <dt>Markets ahead</dt><dd><N v={`${int(h1.ahead)} of ${int(h1.n)}`} /></dd>

@@ -16,7 +16,7 @@ const d = r.data;
 const p = s.design.preset;
 const all = [s.amounts.costs[0] ?? 0, s.amounts.cost, s.amounts.costs[1] ?? 0];
 const keys = all.map(costKey);
-const label = (c: number) => (c === 0 ? "none" : bps(c));
+const cal = s.results.calibration.data.table;
 const STRATS: [string, string, string][] = [
   ["tax_aware", "tax_aware", "var(--series-1)"],
   ["threshold", "threshold", "var(--series-2)"],
@@ -26,7 +26,7 @@ const series: CostSeries[] = STRATS.map(([key, name, colour]) => ({
   key,
   label: name,
   colour,
-  rows: all.map((c) => ({ cost: label(c), iv: rowIv(pick(d.costs["a_post"] ?? [], { strategy: key, cost: costKey(c) })) })),
+  rows: all.map((c) => ({ cost: c * 1e4, iv: rowIv(pick(d.costs["a_post"] ?? [], { strategy: key, cost: costKey(c) })) })),
 }));
 const shift = (strategy: string, cost: number) => rowIv(pick(d.cost_shift, { strategy, cost: costKey(cost) }));
 const high = all[2] as number;
@@ -49,7 +49,7 @@ const decaySteady = decaySpread < 0.05;
       noise between markets.
     </p>
 
-    <Figure id="costs" title="The after-tax advantage at each trading cost" sub="Over no_harvest, after liquidation, bp a year; mean over markets with 95% intervals" height={280} views={[{ values: [], draw: costFigure(series, all.map(label), 280), describe: "After-tax advantage over no_harvest of three strategies at each trading cost, means over markets with 95% intervals." }]} source="Cost is charged on the value of every trade, both sides." />
+    <Figure id="costs" title="The after-tax advantage at each trading cost" sub="Over no_harvest, after liquidation, bp a year; mean over markets with 95% intervals" height={280} views={[{ values: [], draw: costFigure(series, all.map((c) => c * 1e4), 280), describe: "After-tax advantage over no_harvest of three strategies at each trading cost, means over markets with 95% intervals." }]} source="Cost is charged on the value of every trade, both sides." />
 
     <h2>Reading</h2>
     <p>
@@ -68,10 +68,11 @@ const decaySteady = decaySpread < 0.05;
     <h2>Exits from the index</h2>
     <p>
       Real indexes lose members to mergers, delistings and failures, and a sold or worthless position is a realized gain or loss the account did not
-      choose. The base markets include such exits. Run on markets drawn with none, tax_aware's advantage is <N v={bp(exits("a_post").mean, 1)} />{" "}
+      choose. The base markets include such exits. Run on markets drawn with no delistings and no failures,
+      though still with their mergers (<N v={num(cal.noexit["exits_per_year"]?.mean, 1)} /> exits a year remain, of <N v={num(cal.base["exits_per_year"]?.mean, 1)} />), tax_aware's advantage is <N v={bp(exits("a_post").mean, 1)} />{" "}
       (<N v={ends(exits("a_post"), 1)} />) against <N v={bp(exits("a_base").mean, 1)} /> with them. The markets differ in more than their exits, so the difference,{" "}
       <N v={bp(exits("diff").mean, 1)} /> (<N v={ends(exits("diff"), 1)} />), is a rough guide and not a paired comparison. This is the placeholder for the
-      survivorship test the real-data run needs, where a store holding only today's survivors would leave every exit out.
+      survivorship test the real-data run needs, where a store holding only today's survivors would leave most exits out.
     </p>
 
     <h2>Method</h2>
@@ -87,7 +88,7 @@ const decaySteady = decaySpread < 0.05;
     <dl>
       <dt>tax_aware, change at <N v={bps(high)} /></dt><dd><N v={bp(shift("tax_aware", high).mean, 1)} /><small><N v={ends(shift("tax_aware", high), 1)} /></small></dd>
       <dt>threshold, change at <N v={bps(high)} /></dt><dd><N v={bp(shift("threshold", high).mean, 1)} /><small><N v={ends(shift("threshold", high), 1)} /></small></dd>
-      <dt>No exits less exits</dt><dd><N v={bp(exits("diff").mean, 1)} /><small><N v={ends(exits("diff"), 1)} /></small></dd>
+      <dt>No delistings or failures, less the base</dt><dd><N v={bp(exits("diff").mean, 1)} /><small><N v={ends(exits("diff"), 1)} /></small></dd>
     </dl>
     <h2>Design</h2>
     <p><N v={int(p.seeds.length)} /> markets at each of <N v={int(keys.length)} /> costs; one start date.</p>

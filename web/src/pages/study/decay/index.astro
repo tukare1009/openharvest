@@ -4,11 +4,11 @@ import N from "../../../components/study/N.astro";
 import Reproduce from "../../../components/study/Reproduce.astro";
 import Say from "../../../components/study/Say.astro";
 import Study from "../../../layouts/Study.astro";
-import { int, money, num, pct } from "../../../lib/format";
+import { int, money, num, numSigned, pct } from "../../../lib/format";
 import { decay as decayFigure, rowIv, type Curve } from "../../../study/figures";
 import { decay } from "../../../study/findings";
 import { pick, site } from "../../../study/load";
-import { bps } from "../../../study/words";
+import { bps, ends } from "../../../study/words";
 
 const s = site();
 const r = s.results.decay;
@@ -19,6 +19,8 @@ const none = halves("tax_aware", "none");
 const quarterly = halves("tax_aware", "quarterly");
 const lumpHalves = halves("tax_aware", "lump");
 const thr = halves("threshold", "none");
+const depDiff = rowIv(d.deposit_diff[0]);
+const slower = depDiff.lo !== null && depDiff.lo > 0;
 const lump = rowIv(pick(d.lump, { strategy: "tax_aware" }));
 const years = [...new Set(d.curves.map((c) => c.year as number))].sort((a, b) => a - b);
 const at = (strategy: string, deposit: string, year: number) => rowIv(pick(d.curves, { strategy, deposit, year }));
@@ -70,6 +72,7 @@ const { deposit, lump: lumpSum, initial_cash: cash, cost } = s.amounts;
     </p>
     <p>
       {quarterly.lo !== null && quarterly.lo > 1 ? "Quarterly deposits keep the harvest going" : "Quarterly deposits do not stop the decline"}: the same ratio is <N v={pct(quarterly.mean, 0)} /> (<N v={`${pct(quarterly.lo, 0)} to ${pct(quarterly.hi, 0)}`} />).
+      Compared market by market it is <N v={numSigned(depDiff.mean, 3)} /> (<N v={ends(depDiff, 3)} />){slower ? ", so deposits do slow the fade, a little" : ", which cannot be told from no difference"}.
       A single lump sum restarts it for a while: in the year it arrives the account harvests <N v={num(lump.mean, 2)} /> times what it did the year
       before (<N v={`${num(lump.lo, 2)} to ${num(lump.hi, 2)}`} />), and over the whole run the ratio is <N v={pct(lumpHalves.mean, 0)} />.
     </p>

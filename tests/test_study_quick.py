@@ -8,6 +8,7 @@ or interval code would show here as a mismatch.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import statistics
@@ -18,7 +19,7 @@ from typing import Any
 import polars as pl
 import pytest
 
-from openharvest.study import design, report
+from openharvest.study import design, report, results
 from openharvest.study.__main__ import main
 
 pytestmark = pytest.mark.slow
@@ -137,7 +138,7 @@ def test_h3_tracking_error_recomputed_from_daily_returns(built: Path) -> None:
 def test_every_marker_in_the_write_up_resolves(built: Path) -> None:
     """The quick outputs carry every number and block the write-up quotes."""
     text = (ROOT / "docs" / "study.md").read_text(encoding="utf-8")
-    report.render(text, report.load_all(built), design.QUICK)
+    report.render(text, report.load_all(built, design.QUICK), design.QUICK)
 
 
 def test_a_second_build_reruns_nothing(built: Path) -> None:
@@ -146,3 +147,26 @@ def test_a_second_build_reruns_nothing(built: Path) -> None:
                  "--out", str(built.parent / "site")]) == 0  # fmt: skip
     after = {p.name: p.stat().st_mtime_ns for p in (built / "runs").iterdir()}
     assert before == after
+
+
+def test_verify_rebuilds_from_the_runs_and_finds_a_forged_number(built: Path) -> None:
+    """A number changed in data.json, with its hash made to match, still fails."""
+    args = ["verify", "--preset", "quick", "--folder", str(built), "--workers", "2"]
+    assert main(args) == 0
+    out = built / "results" / "tax_alpha"
+    data, manifest = (out / "data.json"), (out / "manifest.json")
+    kept = data.read_bytes(), manifest.read_bytes()
+    try:
+        forged = json.loads(kept[0])
+        forged["numbers"]["H1.mean"] = 99.9
+        data.write_text(json.dumps(forged), encoding="utf-8")
+        assert main(args) == 1  # the hash no longer fits
+        m = json.loads(kept[1])
+        m["files"]["data.json"] = hashlib.sha256(data.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps(m), encoding="utf-8")
+        report.load_all(built, design.QUICK)  # the hash alone is satisfied
+        wrong = results.verify_results(built, design.QUICK, workers=2)
+        assert any("H1.mean" in w for w in wrong)
+    finally:
+        data.write_bytes(kept[0])
+        manifest.write_bytes(kept[1])

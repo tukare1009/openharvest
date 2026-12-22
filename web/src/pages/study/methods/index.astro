@@ -9,6 +9,7 @@ const s = site();
 const p = s.design.preset;
 const cal = s.results.calibration.data.table.base;
 const a = s.amounts;
+const trackerTe = s.results.tax_alpha.data.tracking_error.find((x) => x.strategy === "index_tracker")?.mean;
 const years = p.horizon / 252;
 const marketYears = p.market_days / 252;
 const range = (key: string, f: (x: number) => string) => {
@@ -43,13 +44,14 @@ const range = (key: string, f: (x: number) => string) => {
       Each account opens with <N v={money(a.initial_cash)} /> in cash, trades weekly at <N v={bps(a.cost)} /> of each trade's value, and pays tax from the
       account each April. Short-term gains are taxed at <N v={pct(s.tax.short_term, 1)} />, long-term gains and qualified dividends at{" "}
       <N v={pct(s.tax.long_term, 1)} />. Under the netted convention, net losses offset <N v={money(s.tax.loss_cap)} /> of ordinary income a year and the rest
-      is carried forward; under the unlimited convention every loss is used at once.
+      is carried forward; under the unlimited convention the investor is taken to have gains of the same kind elsewhere, without limit, so every net loss is
+      refunded at its own rate at once.
     </p>
     <ul>
       <li><b>tax_aware</b> chooses trades with an optimizer that trades tracking error against tax and cost.</li>
       <li><b>threshold</b> sells any lot down by more than a set share, unless that would be a wash sale, and spends cash toward the index weights.</li>
       <li><b>no_harvest</b> buys the index and sells only what leaves it: the baseline.</li>
-      <li><b>index_tracker</b> holds the index's weights exactly, selling whatever that takes.</li>
+      <li><b>index_tracker</b> trades to the index's weights every week, whatever the tax, skipping trades under <N v={money(a.min_trade)} />; its tracking error is <N v={`${num(trackerTe, 0)} bp`} />.</li>
     </ul>
     <p>
       Wash sales are applied: a loss is disallowed when the same stock is bought within <N v={int(a.wash_days)} /> days before or after the sale, and the loss moves into the new lot's basis.
@@ -70,8 +72,13 @@ const range = (key: string, f: (x: number) => string) => {
     <h2>Intervals and readings</h2>
     <p>
       Each figure gives the mean over markets with a <N v={pct(s.readings.level, 0)} /> t-interval, checked against a bootstrap of <N v={int(s.readings.boot)} /> draws over markets. An interval that holds zero
-      is read as "cannot be told from zero"; one inside plus or minus <N v={int(s.readings.negligible_bp)} /> bp a year as "negligible". These readings were fixed in advance, and the
-      titles on the result pages follow them.
+      is read as "cannot be told from zero"; one inside plus or minus <N v={int(s.readings.negligible_bp)} /> bp a year as "negligible". These readings were fixed in advance and
+      the titles on the result pages follow them, but parts of the wording of the titles for results 1 and 5 were chosen after the data were seen.
+    </p>
+    <p>
+      There is one primary result: tax_aware against no_harvest, netted, after liquidation, over all start dates. Every other interval is descriptive. There are
+      dozens, none adjusted for the others, so a few would exclude zero by chance alone. Figures the pages call made after the data were seen were not
+      in the design; the write-up lists them under "Changes after the runs".
     </p>
 
     <h2>Grids</h2>

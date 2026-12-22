@@ -24,6 +24,10 @@ const teFull = get("te", full);
 const ratio = get("te_ratio", key);
 const aKey = get("a_post", key);
 const aFull = get("a_post", full);
+const cashShare = get("cash_share", key);
+const cashDrag = get("cash", key);
+const heldKey = get("held", key);
+const total = get("total", key);
 const smallest = d.caps[0] ?? key;
 const teSmall = get("te", smallest);
 const names = get("names", full);
@@ -57,10 +61,18 @@ const close = rows.every((x) => x.realized.mean !== null && x.forecast.mean !== 
       {close ? "The forecast follows the realized figure: the optimizer here sees the generator's own covariance." : "The forecast and the realized figure part at the tighter caps, although the optimizer here sees the generator's own covariance."}{" "}
       How fitted models do is <a href="/study/risk-models/">result 5</a>.
     </p>
+    <h2>After tax, the cost is mostly idle cash</h2>
     <p>
-      A cap also changes what can be harvested. After tax and after liquidation, the advantage of tax_aware with at most <N v={int(key)} /> names over
+      After tax and after liquidation, the advantage of tax_aware with at most <N v={int(key)} /> names over
       the never-harvested index is <N v={bp(aKey.mean, 1)} /> a year (<N v={ends(aKey, 1)} />), against <N v={bp(aFull.mean, 1)} /> with every name allowed.
       Uncapped, it holds <N v={num(names.mean, 0)} /> names on average.
+    </p>
+    <p>
+      Most of that is idle cash, not the price of holding fewer names: at <N v={int(key)} /> names, <N v={pct((cashShare.mean ?? 0) / 1e4, 1)} /> of the
+      account on average, against <N v={pct((get("cash_share", full).mean ?? 0) / 1e4, 1)} /> uncapped, was in cash. The index return that cash missed was <N v={bp(cashDrag.mean, 1)} /> a year
+      (<N v={ends(cashDrag, 1)} />), out of a pre-tax shortfall against the index of <N v={bp(total.mean, 1)} />; what was held came to <N v={bp(heldKey.mean, 1)} />{" "}
+      (<N v={ends(heldKey, 1)} />). This was found after the runs. The suspected cause, not tested, is that the optimizer prices cash only through tracking error, so
+      with few names, holding less of each lowers variance.
     </p>
 
     <Figure id="cap-alpha" title="The after-tax advantage under each cap" sub="tax_aware over no_harvest after liquidation, bp a year, with 95% intervals" height={200} views={[{ values: [], draw: capAlpha(alpha, full), describe: "After-tax advantage of tax_aware over no_harvest for each cap on names, means over markets with 95% intervals." }]} />

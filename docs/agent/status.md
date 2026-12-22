@@ -46,10 +46,10 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
      into `TABLES` with a GOOD example each in `tests/test_schemas.py`;
    - the stream's default tests take 36 s; mark the heavier ones `slow`
      (whole default suite is about 115 s against a 60 s target).
-   First synthetic study (10 markets): harvesting adds about 15 bp a year
-   after tax over no harvesting when losses offset only the account's own
-   gains (`netted`, the headline convention), and about 180 bp when outside
-   gains are unlimited. Synthetic prices: mechanics only.
+   First synthetic study (10 markets), `netted`: tax_aware was +11.2 bp a
+   year over no harvesting *before liquidation*, of which the tax part was
+   +15.0 (`docs/backtest.md`). Superseded by M8 (item 8), whose headline
+   counts the tax on selling everything. Synthetic prices: mechanics only.
 2. M3 index: needs the prices above, so February. Company links from the
    hand check were verified against filings and applied in the data
    follow-up (pull request 17); Knight exits into Swift with no link.
@@ -93,15 +93,24 @@ priced; of the 93 that ended since, 24) and supports no performance claim.
    no `wash_eligible`.
 8. M8 study and site on synthetic markets (pull request 21): 2,140 runs
    over 20 markets, write-up `docs/study.md` with every number traced,
-   nine static pages. Headline: under `netted`, harvesting is −10.1 bp a
-   year after tax (−19.1 to −1.1); the tax part is +4.0, the rest is
-   trading cost and cash. Built on Opus 5.5 because the Fable limit was
-   spent. Merged on 2026-12-21 at the owner's word before its independent
-   review, which runs on Fable after the limit resets on 2026-12-25; its
-   fixes land as a follow-up pull request. Hand-over: `study.md`. Open:
-   result 4 needs a legacy portfolio with real gains; literature figures
-   in `docs/study.md` 2.6 to verify; the index tracker's cash holding is
-   unexplained; reread the prose after the real-data run.
+   nine static pages. Independent review on 2026-12-21, after the merge:
+   every number was right, several explanations were not; fixed in a
+   follow-up pull request, whose fixes were not reviewed a second time.
+   - Headline (H1, the one primary result): under `netted`, harvesting is
+     −10.1 bp a year after tax and liquidation (−19.1 to −1.1). About 6 of
+     that is what the accounts happened to hold, which is chance on these
+     markets. Without it, post hoc: −3.8 (−5.9 to −1.8), being tax +4.0,
+     trading cost −6.0, cash −1.8.
+   - Why the sign differs from the first study's +11.2: about 9 bp is the
+     definition (that figure stops before liquidation) and about 10 is
+     chance. Cost, cash and tax agree between the two.
+   - The index tracker's cash (about 1% of the account) comes from the
+     100-dollar smallest trade.
+   - Capped accounts sit on cash (4% at 60 names); that is most of their
+     after-tax shortfall. Cause suspected, not tested.
+   Open, in `study.md`: the two later runs (fully invested, no trade
+   floor); more legacy portfolios with real gains; one literature source to
+   verify; reread the prose after the real-data run.
    Then M9 hardening.
 
 Symbols at every seam on real data are `str(sid)`. Read prices through

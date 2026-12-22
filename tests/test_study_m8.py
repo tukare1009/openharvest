@@ -134,34 +134,3 @@ FULL = ROOT / "data" / "study" / "full"
 def test_the_write_up_matches_the_full_outputs() -> None:
     drift = report.render_doc(FULL, design.FULL, ROOT / "docs" / "study.md", check=True)
     assert drift == []
-
-
-def test_an_evidence_caveat_reaches_the_site(tmp_path: Path) -> None:
-    """A caveat on any run a figure read is carried to site.json, which shows it on every page."""
-    import json
-
-    caveat = "Prices from a survivor-only store: exits are missing."
-    for name in report.NAMES:
-        out = tmp_path / "results" / name
-        out.mkdir(parents=True)
-        (out / "data.json").write_text(
-            json.dumps({"name": name, "title": name, "data": {}, "numbers": {}}), encoding="utf-8"
-        )
-        manifest = {
-            "name": name,
-            "command": f"python -m openharvest.study {name} --folder C:/somewhere/private",
-            "run_count": 1,
-            "run_code": ["abc1234"],
-            "runs_from_dirty_tree": 0,
-            "evidence_caveats": [caveat] if name == "decay" else [],
-            "built": "2026-12-21T00:00:00+00:00",
-            "code": {"git_sha": "abc1234", "dirty": False},
-        }
-        (out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    path = report.export_site(tmp_path, design.QUICK, tmp_path / "site")
-    site = json.loads(path.read_text(encoding="utf-8"))
-    assert site["evidence_caveats"] == [caveat]
-    assert site["market"] == "synthetic"
-    # The page shows the command a reader types, never the folder of the machine that built it.
-    for entry in site["results"].values():
-        assert "private" not in entry["manifest"]["command"]

@@ -57,6 +57,36 @@ def interval(values: Any, *, boot: int = BOOT, seed: int = 0) -> dict[str, Any]:
     return out
 
 
+def fragility(values: Any) -> dict[str, Any]:
+    """How far a mean over markets is from being indistinguishable from zero.
+
+    ``p``: two-sided p-value of the t-test behind :func:`interval`.
+    ``drops``: how many single markets, left out one at a time, leave an
+    interval that contains zero.
+    """
+    x = np.asarray(values, dtype=np.float64)
+    x = x[np.isfinite(x)]
+    n = len(x)
+    if n < 3:
+        return {"p": None, "drops": None}
+    se = float(x.std(ddof=1)) / math.sqrt(n)
+    p = float(2 * sps.t.sf(abs(float(x.mean())) / se, n - 1)) if se > 0 else 0.0
+    drops = 0
+    for i in range(n):
+        iv = interval(np.delete(x, i), boot=1)
+        drops += int(iv["lo"] <= 0 <= iv["hi"])
+    return {"p": p, "drops": drops}
+
+
+def perfect_bias(days: int) -> float:
+    """The mean bias statistic of a perfect forecast over ``days`` normal returns.
+
+    The statistic is a standard deviation about the sample mean, so it reads
+    slightly below one on average even when the forecast is exact.
+    """
+    return math.sqrt(2.0 / days) * math.exp(math.lgamma(days / 2) - math.lgamma((days - 1) / 2))
+
+
 def verdict(iv: dict[str, Any], negligible: float = NEGLIGIBLE) -> str:
     """The pre-registered reading of an interval in basis points a year.
 

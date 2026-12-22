@@ -10,13 +10,12 @@ never typed. Two kinds of marker in the document:
   ``FORMAT`` (see ``FORMATS``).
 
 ``render_doc(check=True)`` renders the document again and lists every marker
-whose text differs; ``tests/test_study_report.py`` fails on any difference
+whose text differs; ``tests/test_study_m8.py`` fails on any difference
 and on any digit in the results sections that is not inside a marker.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -261,22 +260,40 @@ def _r1_decomp(r: dict[str, dict[str, Any]], p: Preset) -> str:
     )
 
 
-def _r1_drag(r: dict[str, dict[str, Any]], p: Preset) -> str:
-    d = r["tax_alpha"]["data"]["drags"]
-    rows = [
-        [
-            s,
-            iv(_find(d["cost_a_year"], strategy=s), "num1"),
-            iv(_find(d["cash_share"], strategy=s), "num1"),
-        ]
-        for s in ("tax_aware", "threshold", "index_tracker", "no_harvest")
+def _r1_split(r: dict[str, dict[str, Any]], p: Preset) -> str:
+    d = r["tax_alpha"]["data"]
+    parts = ("total", "cost", "cash", "held", "compounding")
+    rows = []
+    for s in ("tax_aware", "threshold", "index_tracker", "no_harvest"):
+        one = d["split_index"]
+        rows.append(
+            [f"{s} less the index"]
+            + [iv(_find(one[v], strategy=s)) for v in parts]
+            + [DASH, fmt(_find(one["cash_share"], strategy=s).get("mean"), "num1")]
+        )
+    for s in ("tax_aware", "threshold", "index_tracker"):
+        two = d["split_versus"]
+        rows.append(
+            [f"{s} over no_harvest"]
+            + [iv(_find(two[v], strategy=s)) for v in (*parts, "adjusted")]
+            + [DASH]
+        )
+    head = [
+        "Comparison",
+        "Pre-tax part",
+        "Trading cost",
+        "Cash held",
+        "What was held",
+        "Compounding",
+        "After tax, less what was held",
+        "Average cash, bp of value",
     ]
     return (
-        "Table 3.4. What the pre-tax part is made of, start day 0, netted, bp of the account's "
-        "value (95% interval over markets). "
+        "Table 3.4. Post hoc: what the pre-tax part is made of, netted, all start dates, bp a year "
+        "(95% interval over markets). The four parts add to the first column. "
         + _source("tax-alpha")
         + "\n\n"
-        + _table(["Strategy", "Trading cost, a year", "Cash held, on average"], rows, "lrr")
+        + _table(head, rows, "lrrrrrrr")
     )
 
 
@@ -337,6 +354,32 @@ def _r3_table(r: dict[str, dict[str, Any]], p: Preset) -> str:
     )
 
 
+def _r3_split(r: dict[str, dict[str, Any]], p: Preset) -> str:
+    d = r["name_cap"]["data"]
+    rows = [
+        [fmt(c, "int") + (" (no cap)" if c == p.n_index else "")]
+        + [iv(_find(d["rows"]["cash_share"], cap=c), "te")]
+        + [iv(_find(d["rows"][v], cap=c)) for v in ("total", "cost", "cash", "held", "compounding")]
+        for c in d["caps"]
+    ]
+    head = [
+        "Most names",
+        "Average cash, bp of value",
+        "Pre-tax, less the index",
+        "Trading cost",
+        "Cash held",
+        "What was held",
+        "Compounding",
+    ]
+    return (
+        "Table 3.6b. Post hoc: what a capped account loses to the index before tax, start day 0, "
+        "netted, bp a year (95% intervals). "
+        + _source("name-cap")
+        + "\n\n"
+        + _table(head, rows, "lrrrrrr")
+    )
+
+
 def _r4_table(r: dict[str, dict[str, Any]], p: Preset) -> str:
     d = r["onboarding"]["data"]
     rows = []
@@ -367,6 +410,35 @@ def _r4_table(r: dict[str, dict[str, Any]], p: Preset) -> str:
     )
 
 
+def _r4_gain(r: dict[str, dict[str, Any]], p: Preset) -> str:
+    d = r["onboarding"]["data"]["by_gain"]
+    n = r["onboarding"]["numbers"]
+    high = {x["strategy"]: x for x in d["gain"]}
+    rest = {x["strategy"]: x for x in d["rest"]}
+    rows = []
+    for name in r["onboarding"]["data"]["order"]:
+        row = [_strategy(name)]
+        for group in (high, rest):
+            x = group.get(name, {})
+            row += [iv(x.get("tax1"), "num2"), iv(x.get("te1"), "te")]
+        rows.append(row)
+    floor = fmt(n["H4.gain_floor"], "int")
+    head = [
+        "After the handover",
+        f"Tax, gain over {floor}% ({_count(n['H4.gain.markets'], 'market')})",
+        "Tracking error, bp",
+        f"Tax, the other {_count(n['H4.rest.markets'], 'market')}",
+        "Tracking error, bp",
+    ]
+    return (
+        "Table 3.7b. Post hoc: the first year of table 3.7, by the legacy portfolio's gain "
+        "at the handover; tax in % of value (95% intervals over markets). "
+        + _source("onboarding")
+        + "\n\n"
+        + _table(head, rows, "lrrrr")
+    )
+
+
 MODEL_LABEL = {
     "truth": "Generator's covariance",
     "fundamental": "Fundamental",
@@ -383,6 +455,7 @@ def _r5_table(r: dict[str, dict[str, Any]], p: Preset) -> str:
             [
                 MODEL_LABEL[m],
                 iv(_find(d["bias"], model=m), "num2"),
+                iv(_find(d["excess"], model=m), "num3") if m != "truth" else DASH,
                 iv(_find(d["ratio"], model=m), "num2"),
                 fmt(_find(d["inside"], model=m).get("mean"), "pct0"),
             ]
@@ -391,15 +464,16 @@ def _r5_table(r: dict[str, dict[str, Any]], p: Preset) -> str:
     head = [
         "Model",
         "Bias statistic",
+        "Less the control",
         "Realized over forecast, pooled",
-        f"Inside {fmt(lo, 'num2')} to {fmt(hi, 'num2')}",
+        f"Portfolios inside {fmt(lo, 'num2')} to {fmt(hi, 'num2')}",
     ]
     return (
         "Table 3.8. Forecasts of tracking error for the portfolios of results 1, 3 and 4, scored "
         f"over the next {p.eval_ahead} trading days (1 is right; 95% intervals over markets). "
         + _source("risk-accuracy")
         + "\n\n"
-        + _table(head, rows, "lrrr")
+        + _table(head, rows, "lrrrr")
     )
 
 
@@ -496,13 +570,11 @@ def _r6_other(r: dict[str, dict[str, Any]], p: Preset) -> str:
     ex = d["exits"]
     rows.append(
         [
-            "Result 1 on markets with no exits, start day 0",
+            "Result 1 on markets with no delistings or worthless exits, start day 0",
             iv(_find(ex["a_post"], strategy="tax_aware")),
         ]
     )
-    rows.append(
-        ["The same markets' seeds with exits", iv(_find(ex["a_base"], strategy="tax_aware"))]
-    )
+    rows.append(["The same seeds with them", iv(_find(ex["a_base"], strategy="tax_aware"))])
     rows.append(
         ["Difference by seed (not a true pairing)", iv(_find(ex["diff"], strategy="tax_aware"))]
     )
@@ -512,6 +584,66 @@ def _r6_other(r: dict[str, dict[str, Any]], p: Preset) -> str:
         + "\n\n"
         + _table(["What", "Value"], rows, "lr")
     )
+
+
+# The pre-registered headline numbers in basis points, for the bootstrap rule of section 2.5.
+IN_BP = (
+    ("H1", "tax_alpha", "H1"),
+    ("H1-pre", "tax_alpha", "H1_pre"),
+    ("H1-unl", "tax_alpha", "H1_unl"),
+    ("H1-thr", "tax_alpha", "H1_thr"),
+    ("H1-trk", "tax_alpha", "H1_trk"),
+    ("H3, tracking error", "name_cap", "H3.te"),
+    ("H3, after tax", "name_cap", "H3.a_post"),
+    ("H6-cost, no cost", "sensitivity", f"H6.shift{COSTS[0]}.tax_aware"),
+    ("H6-cost, 20 bp", "sensitivity", f"H6.shift{COSTS[1]}.tax_aware"),
+    ("H6-exit", "sensitivity", "H6.exits.diff"),
+)
+BOOT_GAP = 1.0
+
+
+def _boot(r: dict[str, dict[str, Any]], p: Preset) -> str:
+    rows, same = [], []
+    for label, result, key in IN_BP:
+        n = r[result]["numbers"]
+        ends = [n.get(f"{key}.{k}") for k in ("lo", "hi", "boot_lo", "boot_hi")]
+        if any(e is None for e in ends):
+            continue
+        lo, hi, blo, bhi = (float(e) for e in ends if e is not None)
+        if max(abs(lo - blo), abs(hi - bhi)) <= BOOT_GAP:
+            same.append(label)
+            continue
+        rows.append(
+            [
+                label,
+                fmt(n.get(f"{key}.mean"), "bp"),
+                f"{fmt(lo, 'bp')} to {fmt(hi, 'bp')}",
+                f"{fmt(blo, 'bp')} to {fmt(bhi, 'bp')}",
+            ]
+        )
+    text = (
+        "Table 3.10. The headline numbers in bp a year whose bootstrap interval has an end more "
+        f"than {fmt(BOOT_GAP, 'int')} bp from the t-interval's, as section 2.5 asks. Within it: "
+        + ("; ".join(same) or "none")
+        + "."
+    )
+    return text + "\n\n" + _table(["Id", "Mean", "t-interval", "Bootstrap"], rows, "lrrr")
+
+
+def _evidence(r: dict[str, dict[str, Any]], p: Preset) -> str:
+    """Runs missing from the figures and any caveat on the runs' data, in words."""
+    man = r["_manifests"]
+    missing = max((m["missing_runs"] for m in man.values()), default=0)
+    caveats = sorted({c for m in man.values() for c in m["evidence_caveats"]})
+    out = (
+        f"**Incomplete: {_count(missing, 'run')} of the design were missing when the figures "
+        "were built.**"
+        if missing
+        else "Every run of the design was finished when the figures were built."
+    )
+    if caveats:
+        return out + " **Evidence caveat.** " + " ".join(caveats)
+    return out + " No run carries an evidence caveat about its data beyond being synthetic."
 
 
 def _count(n: int, noun: str) -> str:
@@ -532,10 +664,19 @@ def _runs(r: dict[str, dict[str, Any]], p: Preset) -> str:
                 fmt(man["run_count"], "int"),
                 ", ".join(c[:7] for c in man["run_code"]) or DASH,
                 fmt(man["runs_from_dirty_tree"], "int"),
+                fmt(man["missing_runs"], "int"),
             ]
         )
     return _table(
-        ["Figure", "Runs read", "Code of the runs", "From an uncommitted tree"], rows, "lrlr"
+        [
+            "Figure",
+            "Runs read",
+            "Code of the runs",
+            "From an uncommitted tree",
+            "Design runs missing",
+        ],
+        rows,
+        "lrlrr",
     )
 
 
@@ -544,14 +685,18 @@ BLOCKS: dict[str, Callable[[dict[str, dict[str, Any]], Preset], str]] = {
     "r1-table": _r1_table,
     "r1-start": _r1_start,
     "r1-decomp": _r1_decomp,
-    "r1-drag": _r1_drag,
+    "r1-split": _r1_split,
     "r2-table": _r2_table,
     "r3-table": _r3_table,
+    "r3-split": _r3_split,
     "r4-table": _r4_table,
+    "r4-gain": _r4_gain,
     "r5-table": _r5_table,
     "r5-loop": _r5_loop,
     "r6-costs": _r6_costs,
     "r6-other": _r6_other,
+    "boot": _boot,
+    "evidence": _evidence,
     "runs": _runs,
 }
 
@@ -566,14 +711,16 @@ NAMES = (
 )
 
 
-def load_all(folder: Path) -> dict[str, dict[str, Any]]:
+def load_all(folder: Path, p: Preset) -> dict[str, dict[str, Any]]:
+    """Every figure's data, and the manifests under ``_manifests``.
+
+    Refused (``results.Mismatch``) if a figure was built for another preset
+    or a file in it has changed since.
+    """
     out: dict[str, dict[str, Any]] = {}
     manifests: dict[str, Any] = {}
     for name in NAMES:
-        out[name] = read(folder, name)
-        manifests[name] = json.loads(
-            (folder / "results" / name / "manifest.json").read_text(encoding="utf-8")
-        )
+        out[name], manifests[name] = read(folder, name, p)
     out["_manifests"] = manifests
     return out
 
@@ -616,7 +763,7 @@ TRACED = re.compile(r"<!-- traced -->(.*?)<!-- /traced -->", re.S)
 LABELS = re.compile(
     r"`[^`]*`"
     r"|^#+ .*$"
-    r"|\b(?:Tables?|Figures?|[Rr]esults?|[Ss]ections?|Questions?)\s+\d+(?:\.\d+)?[ab]?"
+    r"|\b(?:[Tt]ables?|Figures?|[Rr]esults?|[Ss]ections?|Questions?)\s+\d+(?:\.\d+)?[ab]?"
     r"(?:(?:,| and| to|–)\s*\d+(?:\.\d+)?[ab]?)*"
     r"|\b(?:H\d[A-Za-z_-]*|5a|5b|[1-6]\.\d)\b",
     re.M,
@@ -645,7 +792,7 @@ def markers(text: str) -> tuple[list[str], list[tuple[str, str, str]]]:
 
 
 def render_doc(folder: Path, p: Preset, doc: Path, *, check: bool = False) -> list[str]:
-    r = load_all(folder)
+    r = load_all(folder, p)
     text = doc.read_text(encoding="utf-8")
     new, drift = render(text, r, p)
     if not check and new != text:
@@ -658,7 +805,7 @@ def render_doc(folder: Path, p: Preset, doc: Path, *, check: bool = False) -> li
 
 def export_site(folder: Path, p: Preset, out: Path) -> Path:
     """``out/site.json`` and ``out/manifests/<name>.json`` for the static pages."""
-    r = load_all(folder)
+    r = load_all(folder, p)
     manifests = r.pop("_manifests")
     out.mkdir(parents=True, exist_ok=True)
     (out / "manifests").mkdir(exist_ok=True)
@@ -680,6 +827,7 @@ def export_site(folder: Path, p: Preset, out: Path) -> Path:
             "cost": float(COST),
             "costs": [float(c) for c in COSTS],
             "equal_rate": float(EQUAL_RATE),
+            "min_trade": float(Fraction(str(base_spec(p).to_json()["run"]["min_trade"]))),
             "wash_days": int(base_spec(p).to_json()["run"]["wash_window_days"]),
         },
         "readings": {"level": LEVEL, "negligible_bp": NEGLIGIBLE, "boot": BOOT},
@@ -690,6 +838,7 @@ def export_site(folder: Path, p: Preset, out: Path) -> Path:
             if k in ("short_term", "long_term", "ordinary", "dividend", "loss_cap")
         },
         "evidence_caveats": sorted(caveats),
+        "missing_runs": max((m["missing_runs"] for m in manifests.values()), default=0),
         "results": {
             name: {
                 "title": v["title"],
@@ -703,6 +852,7 @@ def export_site(folder: Path, p: Preset, out: Path) -> Path:
                         "run_code",
                         "runs_from_dirty_tree",
                         "evidence_caveats",
+                        "missing_runs",
                         "built",
                     )
                 },

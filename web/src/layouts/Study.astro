@@ -3,6 +3,7 @@
 // one foot line. No island: the figures are drawn at build time and the only
 // script is the theme switch.
 import "../styles/study.css";
+import { int, plural } from "../lib/format";
 import { site } from "../study/load";
 import { PAGES } from "../study/pages";
 
@@ -16,6 +17,8 @@ interface Props {
 const { title, current, description, single = false } = Astro.props;
 const s = site();
 const caveats = s.evidence_caveats;
+const missing = s.missing_runs;
+const test = s.preset !== "full";
 const synthetic = s.market === "synthetic";
 ---
 <!doctype html>
@@ -52,6 +55,12 @@ const synthetic = s.market === "synthetic";
         <button class="theme" type="button" data-theme-toggle><span class="to-dark">Dark theme</span><span class="to-light">Light theme</span></button>
       </div>
     </nav>
+    {test ? (
+      <div class="caveat-wrap"><p class="caveat" role="note"><strong>Test build.</strong> These pages were built from the {s.preset} preset: {int(s.design.preset.seeds.length)} small markets that only check that the pipeline runs. The numbers mean nothing and none is a finding of the study.</p></div>
+    ) : null}
+    {missing > 0 ? (
+      <div class="caveat-wrap"><p class="caveat" role="note"><strong>Incomplete.</strong> {plural(missing, "run")} of the design had not finished when these figures were built.</p></div>
+    ) : null}
     {caveats.length > 0 ? (
       <div class="caveat-wrap"><p class="caveat" role="note"><strong>Evidence caveat.</strong> {caveats.join(" ")}</p></div>
     ) : null}

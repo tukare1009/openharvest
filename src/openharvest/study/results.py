@@ -10,12 +10,13 @@ section 2.5; where code and text could disagree, the text was written first.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from multiprocessing import get_context
 from pathlib import Path
@@ -31,7 +32,7 @@ from ..data.atomic import write_json
 from .catalog import Catalog
 from .design import COST, COSTS, Preset, describe
 from .fitted import MODELS, Models
-from .stats import bias_band, interval
+from .stats import bias_band, fragility, interval, perfect_bias
 
 BP = 1e4
 YEAR = 252
@@ -72,6 +73,7 @@ def pairs(cat: Catalog, s: pl.DataFrame, b: pl.DataFrame, keys: tuple[str, ...])
         "liquidation_value",
         "initial_cash",
         "carry_left",
+        "carry_left_after_liquidation",
         "tracking_error_realized",
     ]
     joined = s.select(cols).join(b.select(cols), on=list(keys), suffix="_b", how="inner")
@@ -86,6 +88,7 @@ def pairs(cat: Catalog, s: pl.DataFrame, b: pl.DataFrame, keys: tuple[str, ...])
         / pl.col("years"),
         pre_tax=BP * ((pl.col("growth") / pl.col("growth_b")).log()) / pl.col("years"),
         carry_share=pl.col("carry_left") / pl.col("initial_cash"),
+        carry_after_share=pl.col("carry_left_after_liquidation") / pl.col("initial_cash"),
     ).with_columns(tax_part=pl.col("a_post") - pl.col("pre_tax"))
 
 
@@ -136,6 +139,91 @@ def _calendar_index(cat: Catalog) -> dict[date, int]:
     return {d: i for i, d in enumerate(cat.preset.days)}
 
 
+def split(daily: pl.DataFrame) -> dict[str, float]:
+    """A run's pre-tax return less the index's, in parts, bp a year. Post hoc.
+
+    ``cost``: trading cost over the account's value, day by day. ``cash``: the
+    index return the cash did not earn (the day before's cash share times the
+    day's index return). ``held``: what the stocks held returned against the
+    index, day by day, with cost and cash put back; where every stock has the
+    same expected return its expected value is zero. ``compounding``: what the
+    difference in variance does to growth, the step from the sum of daily
+    returns to the log. The four add to ``total``, the log growth of the
+    pre-tax return less the index's, exactly. The first day is left out, as
+    it is of the return: its buying cost is not in the pre-tax series.
+    ``cash_share`` is the average cash, bp of the account.
+    """
+    value, cash, cost, ret, index = (
+        daily[c].to_numpy().astype(np.float64)
+        for c in ("value", "cash", "cost", "ret", "index_ret")
+    )
+    scale = BP * YEAR / (len(value) - 1)
+    share = cash[:-1] / value[:-1]
+    total = scale * float(np.log1p(ret[1:]).sum() - np.log1p(index[1:]).sum())
+    active = scale * float((ret[1:] - index[1:]).sum())
+    paid = -scale * float((cost[1:] / value[1:]).sum())
+    idle = -scale * float((share * index[1:]).sum())
+    return {
+        "total": total,
+        "cost": paid,
+        "cash": idle,
+        "held": active - paid - idle,
+        "compounding": total - active,
+        "cash_share": BP * float(np.mean(share)),
+    }
+
+
+SPLIT = ("total", "cost", "cash", "held", "compounding")
+
+
+def splits(cat: Catalog, runs: pl.DataFrame, labels: tuple[str, ...]) -> pl.DataFrame:
+    """:func:`split` of every run in ``runs``, with its ``labels``."""
+    rows = [
+        {**row, **split(cat.table(row["run_id"], "daily"))}
+        for row in runs.select(["run_id", *labels]).iter_rows(named=True)
+    ]
+    return pl.DataFrame(rows)
+
+
+def less(s: pl.DataFrame, b: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
+    """The parts of ``s`` less those of the baseline ``b`` on the same ``keys``."""
+    joined = s.join(b.select([*keys, *SPLIT]), on=list(keys), suffix="_b", how="inner")
+    if len(joined) != len(s):
+        raise ValueError(f"{len(s) - len(joined)} runs have no baseline on {keys}")
+    return joined.with_columns([pl.col(c) - pl.col(f"{c}_b") for c in SPLIT])
+
+
+def without_held(parts: pl.DataFrame, pairs: pl.DataFrame) -> pl.DataFrame:
+    """``adjusted``: each pair's ``a_post`` less what its stocks happened to return (``held``)."""
+    keys = ["seed", "start_day", "strategy"]
+    out = parts.join(pairs.select([*keys, "a_post"]), on=keys, how="inner")
+    if len(out) != len(parts):
+        raise ValueError(f"{len(parts) - len(out)} runs have no pair")
+    return out.with_columns(adjusted=pl.col("a_post") - pl.col("held"))
+
+
+def decompose(base: pl.DataFrame, equal: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
+    """The tax part split by rates: pairs at the base rates against pairs at equal rates."""
+    return (
+        base.select([*keys, "run_id", "run_id_b", "a_post", "a_pre", "pre_tax", "tax_part"])
+        .join(
+            equal.select(
+                [
+                    *keys,
+                    pl.col("run_id").alias("run_id_eq"),
+                    pl.col("run_id_b").alias("run_id_eqb"),
+                    pl.col("tax_part").alias("deferral"),
+                ]
+            ),
+            on=list(keys),
+        )
+        .with_columns(
+            rate_arbitrage=pl.col("tax_part") - pl.col("deferral"),
+            final_tax=pl.col("a_pre") - pl.col("a_post"),
+        )
+    )
+
+
 # ------------------------------------------------------- result 1: tax alpha
 
 
@@ -159,7 +247,9 @@ def tax_alpha(cat: Catalog) -> Result:
     pr = pl.concat(rows, how="vertical_relaxed")
     groups = ("strategy", "baseline", "convention")
     summary = {v: across(pr, v, groups) for v in ("a_post", "a_pre", "pre_tax", "tax_part")}
-    carry = across(pr.filter(pl.col("convention") == "netted"), "carry_share", groups)
+    netted = pr.filter(pl.col("convention") == "netted")
+    carry = across(netted, "carry_share", groups)
+    carry_after = across(netted, "carry_after_share", groups)
     starts = across(pr, "a_post", (*groups, "start_day"))
     starts_pre = across(pr, "a_pre", (*groups, "start_day"))
 
@@ -189,54 +279,32 @@ def tax_alpha(cat: Catalog) -> Result:
             & (pl.col("start_day") == 0)
         )
         e = pairs(cat, equal.filter(pl.col("strategy") == name), eq_base, keys)
-        both = b.select(
-            [*keys, "run_id", "run_id_b", "a_post", "a_pre", "pre_tax", "tax_part"]
-        ).join(
-            e.select(
-                [
-                    *keys,
-                    pl.col("run_id").alias("run_id_eq"),
-                    pl.col("run_id_b").alias("run_id_eqb"),
-                    pl.col("tax_part").alias("tax_part_equal"),
-                ]
-            ),
-            on=list(keys),
-        )
-        decomp_rows.append(
-            both.with_columns(
-                strategy=pl.lit(name),
-                rate_arbitrage=pl.col("tax_part") - pl.col("tax_part_equal"),
-                deferral=pl.col("tax_part_equal"),
-                final_tax=pl.col("a_pre") - pl.col("a_post"),
-            )
-        )
+        decomp_rows.append(decompose(b, e, keys).with_columns(strategy=pl.lit(name)))
     decomp = pl.concat(decomp_rows)
     parts = ("pre_tax", "rate_arbitrage", "deferral", "a_post", "final_tax", "a_pre")
     decomposition = {v: across(decomp, v, ("strategy", "convention")) for v in parts}
 
-    # Where the pre-tax part comes from: every stock has the same expected
-    # return, so a strategy's pre-tax shortfall is its trading cost, the cash
-    # it holds (for tax bills and between trades), and noise.
-    drag_rows = []
-    for row in core.filter(
-        (pl.col("start_day") == 0) & (pl.col("convention") == "netted")
-    ).iter_rows(named=True):
-        daily = cat.table(row["run_id"], "daily")
-        value = daily["value"].to_numpy()
-        drag_rows.append(
-            {
-                "run_id": row["run_id"],
-                "seed": row["seed"],
-                "strategy": row["strategy"],
-                "cash_share": BP * float(np.mean(daily["cash"].to_numpy() / value)),
-                "cost_a_year": BP
-                * float(daily["cost"].sum())
-                / float(np.mean(value))
-                / row["years"],
-            }
-        )
-    drag = pl.DataFrame(drag_rows)
-    drags = {v: across(drag, v, ("strategy",)) for v in ("cash_share", "cost_a_year")}
+    # Post hoc: where the pre-tax part comes from. Every stock has the same
+    # expected return here, so what a strategy holds earns nothing on average:
+    # that part is chance, and ``adjusted`` is the advantage without it.
+    # The core grid only: the capped runs share its settings but are result 3's.
+    plain = core.filter(
+        (pl.col("convention") == "netted")
+        & pl.col("strategy").is_in(["tax_aware", "threshold", "index_tracker", "no_harvest"])
+    )
+    parts_of = splits(cat, plain, ("seed", "start_day", "strategy"))
+    alone = {v: across(parts_of, v, ("strategy",)) for v in (*SPLIT, "cash_share")}
+    never = parts_of.filter(pl.col("strategy") == "no_harvest")
+    against = without_held(
+        less(parts_of.filter(pl.col("strategy") != "no_harvest"), never, ("seed", "start_day")),
+        netted.filter(pl.col("baseline") == "no_harvest"),
+    )
+    versus = {v: across(against, v, ("strategy",)) for v in (*SPLIT, "adjusted")}
+    errors = across(
+        plain.with_columns(te=BP * pl.col("tracking_error_realized")),
+        "te",
+        ("strategy",),
+    )
 
     numbers: dict[str, Any] = {}
 
@@ -266,6 +334,9 @@ def tax_alpha(cat: Catalog) -> Result:
     _flat("H1_pretax", pick(summary["pre_tax"], **ta, convention="netted"), numbers)
     _flat("H1_taxpart", pick(summary["tax_part"], **ta, convention="netted"), numbers)
     _flat("H1_carry", pick(carry, **ta, convention="netted"), numbers)
+    _flat("H1_carry_after", pick(carry_after, **ta, convention="netted"), numbers)
+    frail = fragility(pick(summary["a_post"], **ta, convention="netted").get("values", []))
+    numbers["H1.p"], numbers["H1.drops"] = frail["p"], frail["drops"]
     for conv in ("netted", "unlimited"):
         numbers[f"path_corr.{conv}"] = corr.get(conv)
         for v in parts:
@@ -274,33 +345,39 @@ def tax_alpha(cat: Catalog) -> Result:
                 pick(decomposition[v], strategy="tax_aware", convention=conv),
                 numbers,
             )
-    for v, table in drags.items():
-        for r in table:
-            _flat(f"drag.{r['strategy']}.{v}", r, numbers)
+    for prefix, tables in (("index", alone), ("versus", versus)):
+        for v, table in tables.items():
+            for r in table:
+                _flat(f"{prefix}.{r['strategy']}.{v}", r, numbers)
+    for r in errors:
+        _flat(f"te.{r['strategy']}", r, numbers)
     numbers["markets"] = len(cat.preset.seeds)
     numbers["starts"] = cat.preset.starts
     numbers["pairs"] = len(pr)
     data = {
         "summary": summary,
         "carry": carry,
+        "carry_after": carry_after,
         "by_start": starts,
         "by_start_pre": starts_pre,
         "path": path.to_dicts(),
         "decomposition": decomposition,
-        "drags": drags,
+        "split_index": alone,
+        "split_versus": versus,
+        "tracking_error": errors,
         "start_dates": [
             cat.preset.days[k].isoformat()
             for k in range(0, cat.preset.starts * cat.preset.step, cat.preset.step)
         ],
     }
-    used = _ids(pr, decomp.select(["run_id", "run_id_b", "run_id_eq", "run_id_eqb"]), drag)
+    used = _ids(pr, decomp.select(["run_id", "run_id_b", "run_id_eq", "run_id_eqb"]), parts_of)
     return Result(
         "tax_alpha",
         "Tax alpha by start date",
         data,
         numbers,
         used,
-        {"pairs": pr, "decomposition": decomp},
+        {"pairs": pr, "decomposition": decomp, "split": parts_of, "split_versus": against},
     )
 
 
@@ -344,6 +421,13 @@ def _ratio_halves(rows: list[dict[str, Any]]) -> float | None:
     return second / first if first > 0 else None
 
 
+def paired(frame: pl.DataFrame, value: str, by: str, a: str, b: str) -> pl.DataFrame:
+    """``value`` where ``by`` is ``a`` less where it is ``b``, on the same market, as ``diff``."""
+    left = frame.filter(pl.col(by) == a).select(["seed", value])
+    right = frame.filter(pl.col(by) == b).select(["seed", pl.col(value).alias("other")])
+    return left.join(right, on="seed").with_columns(diff=pl.col(value) - pl.col("other"))
+
+
 def decay(cat: Catalog, *, cost: str = COST) -> Result:
     p = cat.preset
     runs = cat.core(
@@ -381,6 +465,9 @@ def decay(cat: Catalog, *, cost: str = COST) -> Result:
         )
     pr = pl.DataFrame(per_run, infer_schema_length=None)
     halves = across(pr.filter(pl.col("halves").is_not_null()), "halves", ("strategy", "deposit"))
+    mine = pr.filter((pl.col("strategy") == "tax_aware") & pl.col("halves").is_not_null())
+    # Post hoc: the deposits run on the same markets, so they are compared by market.
+    dep_diff = across(paired(mine, "halves", "deposit", "quarterly", "none"), "diff")
     lumps = across(
         pr.filter(pl.col("lump_ratio").is_not_null() & (pl.col("deposit") == "lump")),
         "lump_ratio",
@@ -393,6 +480,7 @@ def decay(cat: Catalog, *, cost: str = COST) -> Result:
 
     _flat("H2", pick(halves, strategy="tax_aware", deposit="none"), numbers)
     _flat("H2_dep", pick(halves, strategy="tax_aware", deposit="quarterly"), numbers)
+    _flat("H2_dep_diff", dep_diff[0], numbers)
     _flat("H2_thr", pick(halves, strategy="threshold", deposit="none"), numbers)
     _flat("H2_lump", pick(lumps, strategy="tax_aware"), numbers)
     first = pick(curves, strategy="tax_aware", deposit="none", year=1)
@@ -401,7 +489,14 @@ def decay(cat: Catalog, *, cost: str = COST) -> Result:
     _flat("H2_last", last, numbers)
     numbers["years"] = int(yt["year"].max())  # type: ignore[arg-type]
     numbers["lump_year"] = lump_year
-    data = {"curves": curves, "halves": halves, "lump": lumps, "lump_year": lump_year, "cost": cost}
+    data = {
+        "curves": curves,
+        "halves": halves,
+        "deposit_diff": dep_diff,
+        "lump": lumps,
+        "lump_year": lump_year,
+        "cost": cost,
+    }
     return Result(
         "decay", "Decay and restart", data, numbers, _ids(runs), {"yearly": yt, "per_run": pr}
     )
@@ -427,18 +522,30 @@ def name_cap(cat: Catalog, *, cost: str = COST) -> Result:
     pr = pr.with_columns(forecast=BP * pl.col("forecast_te_rms"))
     uncapped = pr.filter(pl.col("cap") == p.n_index).select(["seed", pl.col("te").alias("te_full")])
     pr = pr.join(uncapped, on="seed").with_columns(te_ratio=pl.col("te") / pl.col("te_full"))
+    # Post hoc: what the capped account's pre-tax shortfall against the index is made of.
+    pr = pr.join(splits(cat, runs, ()), on="run_id")
     rows = {
         v: across(pr, v, ("cap",))
-        for v in ("te", "forecast", "a_post", "a_pre", "te_ratio", "names", "turnover_annual")
+        for v in (
+            "te",
+            "forecast",
+            "a_post",
+            "a_pre",
+            "te_ratio",
+            "names",
+            "turnover_annual",
+            "cash_share",
+            *SPLIT,
+        )
     }
     numbers: dict[str, Any] = {}
     for c in [*p.caps, p.n_index]:
-        for v in ("te", "a_post", "a_pre", "te_ratio"):
+        for v in ("te", "a_post", "a_pre", "te_ratio", "cash_share", *SPLIT):
             match = next((r for r in rows[v] if r["cap"] == c), {})
             _flat(f"cap{c}.{v}", match, numbers)
     key = 60 if 60 in p.caps else p.caps[len(p.caps) // 2]
     numbers["H3_cap"] = key
-    for v in ("te", "a_post", "te_ratio"):
+    for v in ("te", "a_post", "te_ratio", "cash_share", *SPLIT):
         _flat(f"H3.{v}", next((r for r in rows[v] if r["cap"] == key), {}), numbers)
     _flat("H3.te_full", next((r for r in rows["te"] if r["cap"] == p.n_index), {}), numbers)
     data = {"rows": rows, "caps": [*p.caps, p.n_index], "cost": cost}
@@ -455,6 +562,9 @@ def name_cap(cat: Catalog, *, cost: str = COST) -> Result:
 # ------------------------------------------------------ result 4: onboarding
 
 
+GAIN = 15.0  # percent of value: the embedded gain that puts a market in the post hoc "gain" group
+
+
 def _window(daily: pl.DataFrame, h: int, n: int) -> float | None:
     diff = (daily["ret"] - daily["index_ret"]).to_numpy()[h + 1 : h + 1 + n]
     if len(diff) < 2:
@@ -469,6 +579,12 @@ def _realized_tax(real: pl.DataFrame, lo: date, hi: date | None) -> float:
     rec = (rows["proceeds"] - rows["basis"] + rows["disallowed"]).to_numpy()
     long = rows["long_term"].to_numpy()
     return float((rec * np.where(long, RATE_LONG, RATE_SHORT)).sum())
+
+
+def gain_group() -> pl.Expr:
+    """``group``: "gain" where the embedded ``gain`` is over :data:`GAIN` percent, else "rest"."""
+    over = pl.col("gain") > GAIN
+    return pl.when(over).then(pl.lit("gain")).otherwise(pl.lit("rest")).alias("group")
 
 
 def onboarding(cat: Catalog) -> Result:
@@ -533,7 +649,27 @@ def onboarding(cat: Catalog) -> Result:
                 row[v] = interval(sub.sort("seed")[v].to_numpy())
             out.append(row)
         points[cost] = out
+    # Post hoc: the markets whose legacy portfolio had a real gain in it, and the rest.
+    held = frame.filter((pl.col("strategy") == "hold") & (pl.col("cost") == COST)).select(
+        ["seed", pl.col("embedded").alias("gain")]
+    )
+    grouped = frame.filter(pl.col("cost") == COST).join(held, on="seed").with_columns(gain_group())
+    by_gain: dict[str, list[dict[str, Any]]] = {}
+    for label in ("gain", "rest"):
+        by_gain[label] = [
+            {
+                "strategy": name,
+                **{v: interval(sub[v].to_numpy()) for v in ("tax1", "te1")},
+            }
+            for name in order
+            if len(sub := grouped.filter((pl.col("group") == label) & (pl.col("strategy") == name)))
+        ]
     numbers: dict[str, Any] = {}
+    numbers["H4.gain_floor"] = GAIN
+    for label in ("gain", "rest"):
+        numbers[f"H4.{label}.markets"] = grouped.filter(pl.col("group") == label)["seed"].n_unique()
+    numbers["H4.embedded.min"] = held["gain"].min()
+    numbers["H4.embedded.max"] = held["gain"].max()
     base = {r["strategy"]: r for r in points.get(COST, [])}
     aversion = 100 if 100 in p.aversions else p.aversions[len(p.aversions) // 2]
     key = f"tax_aware_ra{aversion:g}"
@@ -543,8 +679,14 @@ def onboarding(cat: Catalog) -> Result:
     _flat("H4.embedded", base.get("hold", {}).get("embedded", {}), numbers)
     _flat("H4.te_before", base.get("hold", {}).get("te_before", {}), numbers)
     numbers["H4.aversion"] = aversion
+    # The least and the most risk aversion, for the slope of the frontier.
+    for label, a in (("low", min(p.aversions)), ("high", max(p.aversions))):
+        numbers[f"H4.{label}.aversion"] = a
+        for v in ("te1", "tax1"):
+            _flat(f"H4.{label}.{v}", base.get(f"tax_aware_ra{a:g}", {}).get(v, {}), numbers)
     data = {
         "points": points,
+        "by_gain": by_gain,
         "order": order,
         "aversions": list(p.aversions),
         "hold_days": p.hold_days,
@@ -564,6 +706,15 @@ def _forecast_var(risk: Any, a: np.ndarray) -> float:
     return float(xa @ risk.factor_cov @ xa + (risk.specific_var * a * a).sum())
 
 
+def realized_sd(returns: np.ndarray, active: np.ndarray, t: int, ahead: int) -> float:
+    """The daily active return's standard deviation over the ``ahead`` days after ``t``.
+
+    docs/study.md 2.5: the weights known at the close of day ``t`` are held
+    fixed, so the first return is day ``t + 1``'s.
+    """
+    return float(np.std(returns[t + 1 : t + 1 + ahead] @ active))
+
+
 def _score_market(
     seed: int, synth_json: dict[str, Any], jobs: list[dict[str, Any]], ahead: int
 ) -> list[dict[str, Any]]:
@@ -580,11 +731,16 @@ def _score_market(
     cache: dict[tuple[str, int], tuple[Any, int]] = {}
     out = []
     for job in jobs:
-        lots = pl.read_parquet(job["lots"]).group_by(["date", "sid"]).agg(pl.col("shares").sum())
+        lots = (
+            pl.read_parquet(job["lots"])
+            .group_by(["date", "sid"])
+            .agg(pl.col("shares").sum())
+            .sort(["date", "sid"])
+        )
         daily = pl.read_parquet(job["daily"]).select(["date", "value"])
         value_on = dict(zip(daily["date"].to_list(), daily["value"].to_list(), strict=True))
         last = day[daily["date"][-1]]
-        for (d,), part in lots.group_by(["date"]):
+        for (d,), part in lots.group_by(["date"], maintain_order=True):
             t = day[d]
             if t + ahead > last or t < 1:
                 continue
@@ -593,9 +749,7 @@ def _score_market(
             px = np.nan_to_num(close[t, idx], nan=0.0)
             h[idx] = part["shares"].to_numpy() * px / value_on[d]
             a = h - np.nan_to_num(weights[t], nan=0.0)
-            r = tr[t + 1 : t + 1 + ahead] @ a
-            # docs/study.md 2.5: the standard deviation of the daily active returns.
-            realized = float(np.std(r))
+            realized = realized_sd(tr, a, t, ahead)
             for name in MODELS:
                 key = (name, t)
                 if key not in cache:
@@ -660,7 +814,8 @@ def risk_accuracy(cat: Catalog, *, workers: int = 4, log: Callable[[str], None] 
             for part in pool.map(_score_market, *zip(*args, strict=True)):
                 rows += part
                 log(f"risk accuracy: {len(rows)} forecasts scored")
-    scored = pl.DataFrame(rows, infer_schema_length=None)
+    # In a set order, so that the figure's seeded sample is the same on every build.
+    scored = pl.DataFrame(rows, infer_schema_length=None).sort(["seed", "run_id", "date", "model"])
     lo_band, hi_band = bias_band(p.eval_ahead)
     scored = scored.with_columns(inside=(pl.col("bias") >= lo_band) & (pl.col("bias") <= hi_band))
     bias = across(scored, "bias", ("model",))
@@ -671,6 +826,18 @@ def risk_accuracy(cat: Catalog, *, workers: int = 4, log: Callable[[str], None] 
         .sort(["model", "seed"])
     )
     ratio = across(pooled, "ratio", ("model",))
+    # Post hoc: each model less the control on the same market. The control is
+    # right by construction, so this and not the distance from one is the error.
+    means = by_market(scored, "bias", ("model",))
+    fitted = [m for m in MODELS if m != "truth"]
+    excess = [
+        {"model": m, **across(paired(means, "bias", "model", m, "truth"), "diff")[0]}
+        for m in fitted
+    ]
+    excess_ratio = [
+        {"model": m, **across(paired(pooled, "ratio", "model", m, "truth"), "diff")[0]}
+        for m in fitted
+    ]
     by_family = across(scored, "bias", ("model", "family"))
 
     # 5b: the optimizer with each model in the loop.
@@ -701,9 +868,16 @@ def risk_accuracy(cat: Catalog, *, workers: int = 4, log: Callable[[str], None] 
         _flat(f"H5.{name}.bias", next((r for r in bias if r["model"] == name), {}), numbers)
         _flat(f"H5.{name}.inside", next((r for r in inside if r["model"] == name), {}), numbers)
         _flat(f"H5.{name}.ratio", next((r for r in ratio if r["model"] == name), {}), numbers)
+        _flat(f"H5.{name}.excess", next((r for r in excess if r["model"] == name), {}), numbers)
+        _flat(
+            f"H5.{name}.excess_ratio",
+            next((r for r in excess_ratio if r["model"] == name), {}),
+            numbers,
+        )
         for v in ("te", "ratio", "per_call"):
             _flat(f"loop.{name}.{v}", next((r for r in loop[v] if r["risk"] == name), {}), numbers)
     numbers["band_lo"], numbers["band_hi"] = lo_band, hi_band
+    numbers["perfect"] = perfect_bias(p.eval_ahead)
     numbers["portfolios"] = int(scored.filter(pl.col("model") == "truth").height)
     numbers["eval_ahead"] = p.eval_ahead
     numbers["seconds"] = round(time.perf_counter() - started, 1)
@@ -711,6 +885,8 @@ def risk_accuracy(cat: Catalog, *, workers: int = 4, log: Callable[[str], None] 
         "bias": bias,
         "inside": inside,
         "ratio": ratio,
+        "excess": excess,
+        "excess_ratio": excess_ratio,
         "by_family": by_family,
         "loop": loop,
         "own": own_ratio,
@@ -739,6 +915,16 @@ def _scatter(scored: pl.DataFrame, per_model: int = 600) -> list[dict[str, Any]]
 # -------------------------------------------------------- result 6: sensitivity
 
 
+def cost_shift(costs: pl.DataFrame) -> pl.DataFrame:
+    """Each pair's ``a_post`` less the same pair's at the base cost, as ``shift``."""
+    base = costs.filter(pl.col("cost") == COST).select(
+        ["seed", "strategy", pl.col("a_post").alias("a_base")]
+    )
+    return costs.join(base, on=["seed", "strategy"]).with_columns(
+        shift=pl.col("a_post") - pl.col("a_base")
+    )
+
+
 def sensitivity(cat: Catalog) -> Result:
     keys = ("seed",)
     out: dict[str, Any] = {}
@@ -758,12 +944,7 @@ def sensitivity(cat: Catalog) -> Result:
         v: across(costs, v, ("strategy", "cost"))
         for v in ("a_post", "a_pre", "pre_tax", "tax_part")
     }
-    base5 = costs.filter(pl.col("cost") == COST).select(
-        ["seed", "strategy", pl.col("a_post").alias("a5")]
-    )
-    shift = costs.join(base5, on=["seed", "strategy"]).with_columns(
-        shift=pl.col("a_post") - pl.col("a5")
-    )
+    shift = cost_shift(costs)
     out["cost_shift"] = across(shift.filter(pl.col("cost") != COST), "shift", ("strategy", "cost"))
     for r in out["costs"]["a_post"]:
         _flat(f"H6.cost{r['cost']}.{r['strategy']}", r, numbers)
@@ -957,21 +1138,31 @@ def _plain(x: Any) -> Any:
     return x
 
 
+def _content(result: Result) -> dict[str, Any]:
+    out: dict[str, Any] = _plain(
+        {
+            "name": result.name,
+            "title": result.title,
+            "data": result.data,
+            "numbers": result.numbers,
+        }
+    )
+    return out
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class Mismatch(RuntimeError):
+    """A figure's files are not the ones its builder wrote, or are another preset's."""
+
+
 def write(result: Result, cat: Catalog, folder: Path, command: str) -> dict[str, Any]:
     """``results/<name>/``: data.json, one parquet per table, manifest.json."""
     out = folder / "results" / result.name
     out.mkdir(parents=True, exist_ok=True)
-    write_json(
-        out / "data.json",
-        _plain(
-            {
-                "name": result.name,
-                "title": result.title,
-                "data": result.data,
-                "numbers": result.numbers,
-            }
-        ),
-    )
+    write_json(out / "data.json", _content(result))
     for name, frame in result.tables.items():
         frame.write_parquet(out / f"{name}.parquet")
     runs = (
@@ -993,9 +1184,18 @@ def write(result: Result, cat: Catalog, folder: Path, command: str) -> dict[str,
         "evidence_caveats": cat.caveats(result.run_ids),
         "missing_runs": len(cat.missing),
         "tables": sorted(result.tables),
+        "files": {
+            f: _sha256(out / f)
+            for f in ("data.json", *(f"{t}.parquet" for t in sorted(result.tables)))
+        },
     }
     write_json(out / "manifest.json", _plain(manifest))
     return manifest
+
+
+def _result(name: str, cat: Catalog, workers: int) -> Result:
+    fn = BUILDERS[name]
+    return fn(cat, workers=workers) if name in ("risk-accuracy", "calibration") else fn(cat)
 
 
 def build(
@@ -1008,14 +1208,72 @@ def build(
     command: str = "",
 ) -> dict[str, Any]:
     cat = Catalog.load(folder, preset, allow_partial=allow_partial)
-    fn = BUILDERS[name]
-    takes_workers = name in ("risk-accuracy", "calibration")
-    result = fn(cat, workers=workers) if takes_workers else fn(cat)
+    result = _result(name, cat, workers)
     return write(result, cat, folder, command or f"python -m openharvest.study {name}")
 
 
-def read(folder: Path, name: str) -> dict[str, Any]:
-    out: dict[str, Any] = json.loads(
-        (folder / "results" / name / "data.json").read_text(encoding="utf-8")
-    )
-    return out
+def read(folder: Path, name: str, preset: Preset) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A figure's data and manifest, refused unless they are ``preset``'s and unchanged."""
+    where = folder / "results" / name
+    manifest: dict[str, Any] = json.loads((where / "manifest.json").read_text(encoding="utf-8"))
+    built_for = manifest.get("design", {}).get("preset")
+    if built_for != _plain(asdict(preset)):
+        given = (built_for or {}).get("name", "unknown")
+        raise Mismatch(
+            f"{where} was built for preset {given!r}, not for {preset.name!r} as it is now; "
+            f"build it again or pass the preset it was built for"
+        )
+    files = manifest.get("files", {})
+    if "data.json" not in files:
+        raise Mismatch(f"{where}: its manifest records no hash of data.json; build it again")
+    for file, digest in files.items():
+        path = where / file
+        if not path.exists() or _sha256(path) != digest:
+            raise Mismatch(f"{path} is not the file its builder wrote; build the figure again")
+    data: dict[str, Any] = json.loads((where / "data.json").read_text(encoding="utf-8"))
+    return data, manifest
+
+
+UNTIMED = ("numbers.seconds",)  # how long a build took: not a result
+
+
+def differences(a: Any, b: Any, at: str = "", rel: float = 1e-9) -> list[str]:
+    """Where two figure contents differ; floats within ``rel`` of each other are equal."""
+    if at in UNTIMED:
+        return []
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = [f"{at}.{k}".lstrip(".") + " is on one side only" for k in sorted(set(a) ^ set(b))]
+        for k in a:
+            if k in b:
+                out += differences(a[k], b[k], f"{at}.{k}".lstrip("."), rel)
+        return out
+    if isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return [f"{at} has {len(a)} entries against {len(b)}"]
+        return [d for i, (x, y) in enumerate(zip(a, b, strict=True))
+                for d in differences(x, y, f"{at}[{i}]", rel)]  # fmt: skip
+    numeric = (int, float)
+    if isinstance(a, numeric) and isinstance(b, numeric):
+        return [] if math.isclose(a, b, rel_tol=rel, abs_tol=1e-9) else [f"{at}: {a} against {b}"]
+    return [] if a == b else [f"{at}: {a!r} against {b!r}"]
+
+
+def verify_results(folder: Path, preset: Preset, *, workers: int = 4) -> list[str]:
+    """Build every figure again from the runs, in memory; list what ``results/`` has wrong."""
+    cat = Catalog.load(folder, preset)
+    wrong: list[str] = []
+    for name in BUILDERS:
+        result = _result(name, cat, workers)
+        try:
+            data, manifest = read(folder, result.name, preset)
+        except (Mismatch, FileNotFoundError) as err:
+            wrong.append(str(err))
+            continue
+        # Through JSON, as the stored one went.
+        again = json.loads(json.dumps(_content(result)))
+        wrong += [
+            f"{result.name}: stored against rebuilt, {d}" for d in differences(data, again)[:5]
+        ]
+        if manifest["runs"] != result.run_ids:
+            wrong.append(f"{result.name}: its manifest lists other runs than the figure reads")
+    return wrong

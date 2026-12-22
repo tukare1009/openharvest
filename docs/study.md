@@ -9,6 +9,10 @@ The commands that produce each table, and the run manifests behind each
 number, are given with the table. Hand-over notes for running it are in
 [agent/study.md](agent/study.md).
 
+<!-- gen:evidence -->
+Every run of the design was finished when the figures were built. No run carries an evidence caveat about its data beyond being synthetic.
+<!-- /gen:evidence -->
+
 ## Abstract
 
 <!-- traced -->
@@ -16,25 +20,30 @@ number, are given with the table. Hand-over notes for running it are in
 On <!-- n:tax_alpha:markets:int -->20<!-- /n --> synthetic markets, each an index of five hundred stocks run
 for ten years from eight start dates, a tax-aware optimizer that harvests
 losses was compared with an account that buys the index and never sells to
-harvest. When losses offset only the account's own gains (the `netted`
-convention, unused losses worth nothing at the end), harvesting changed the
-after-tax return, counting the tax on selling everything at the end, by
-<!-- n:tax_alpha:H1.mean:bp -->−10.1<!-- /n --> (<!-- n:tax_alpha:H1.lo:bp -->−19.1<!-- /n --> to <!-- n:tax_alpha:H1.hi:bp -->−1.1<!-- /n -->) bp a year (interval over markets). Of that, the
-tax part was <!-- n:tax_alpha:H1_taxpart.mean:bp -->+4.0<!-- /n --> bp and the pre-tax part
-<!-- n:tax_alpha:H1_pretax.mean:bp -->−14.1<!-- /n --> bp, about half of it trading cost and cash
-held; losses worth
-<!-- n:tax_alpha:H1_carry.mean:pct0 -->33%<!-- /n --> of the opening account were still unused at
-the end. If every loss were worth its full rate at once (`unlimited`, an upper
-bound), the figure is <!-- n:tax_alpha:H1_unl.mean:bp -->+83.0<!-- /n --> (<!-- n:tax_alpha:H1_unl.lo:bp -->+69.6<!-- /n --> to <!-- n:tax_alpha:H1_unl.hi:bp -->+96.4<!-- /n -->) bp. The losses found fade: the
-second five years recognize <!-- n:decay:H2.mean:pct0 -->33%<!-- /n --> (<!-- n:decay:H2.lo:pct0 -->25%<!-- /n --> to <!-- n:decay:H2.hi:pct0 -->42%<!-- /n -->) of what the first five did;
-with quarterly deposits the ratio is <!-- n:decay:H2_dep.mean:pct0 -->42%<!-- /n --> (<!-- n:decay:H2_dep.lo:pct0 -->32%<!-- /n --> to <!-- n:decay:H2_dep.hi:pct0 -->53%<!-- /n -->). Holding at most
-<!-- n:name_cap:H3_cap:int -->60<!-- /n --> names multiplies tracking error by
-<!-- n:name_cap:H3.te_ratio.mean:num2 -->3.79<!-- /n -->. Fitted risk models forecast held
-portfolios' tracking error to within a few percent, but an optimizer trading
-on Ledoit-Wolf ran <!-- n:risk_accuracy:loop.ledoit_wolf.ratio.mean:num2 -->1.32<!-- /n --> times
-the tracking error it forecast. None of this is an estimate for real markets:
-the generator has no fat tails, no volatility regimes and no differences in
-expected return, and the same commands will be run on real prices.
+harvest. The one primary result: when losses offset only the account's own
+gains (the `netted` convention, unused losses worth nothing at the end),
+harvesting changed the after-tax return, counting the tax on selling
+everything at the end, by <!-- n:tax_alpha:H1.mean:bp -->−10.1<!-- /n --> (<!-- n:tax_alpha:H1.lo:bp -->−19.1<!-- /n --> to <!-- n:tax_alpha:H1.hi:bp -->−1.1<!-- /n -->) bp a
+year (interval over markets). Much of that size is chance. The tax part was
+<!-- n:tax_alpha:H1_taxpart.mean:bp -->+4.0<!-- /n --> bp; trading cost took <!-- n:tax_alpha:versus.tax_aware.cost.mean:bp -->−6.0<!-- /n --> and cash held
+<!-- n:tax_alpha:versus.tax_aware.cash.mean:bp -->−1.8<!-- /n -->; the stocks held happened to return
+<!-- n:tax_alpha:versus.tax_aware.held.mean:bp -->−6.2<!-- /n --> against the baseline's, in markets where that
+difference is zero on average by construction. Without it the figure is
+<!-- n:tax_alpha:versus.tax_aware.adjusted.mean:bp -->−3.8<!-- /n --> (<!-- n:tax_alpha:versus.tax_aware.adjusted.lo:bp -->−5.9<!-- /n --> to <!-- n:tax_alpha:versus.tax_aware.adjusted.hi:bp -->−1.8<!-- /n -->) bp, an estimate made after seeing
+the data: harvesting that can only net against its own account cost slightly
+more than it saved.
+
+The rest is descriptive. If the investor had unlimited gains elsewhere for
+every loss to offset (`unlimited`, an upper bound), harvesting adds
+<!-- n:tax_alpha:H1_unl.mean:bp -->+83.0<!-- /n --> (<!-- n:tax_alpha:H1_unl.lo:bp -->+69.6<!-- /n --> to <!-- n:tax_alpha:H1_unl.hi:bp -->+96.4<!-- /n -->) bp. The losses found
+fade: the second five years recognize <!-- n:decay:H2.mean:pct0 -->33%<!-- /n --> (<!-- n:decay:H2.lo:pct0 -->25%<!-- /n --> to <!-- n:decay:H2.hi:pct0 -->42%<!-- /n -->) of what the first five
+did. Holding at most <!-- n:name_cap:H3_cap:int -->60<!-- /n --> names multiplies tracking error by
+<!-- n:name_cap:H3.te_ratio.mean:num2 -->3.79<!-- /n -->. Fitted risk models forecast held portfolios' tracking error to
+within a few percent, but an optimizer trading on Ledoit-Wolf ran
+<!-- n:risk_accuracy:loop.ledoit_wolf.ratio.mean:num2 -->1.32<!-- /n --> times the tracking error it forecast, on five markets. None of
+this is an estimate for real markets: the generator has no fat tails, no
+volatility regimes and no differences in expected return, and the same
+commands will be run on real prices.
 
 <!-- /traced -->
 
@@ -299,36 +308,74 @@ complete one.
 
 ### 2.6 Literature, for scale only
 
-From memory, to verify before anything is published: simulations on long US
-histories have put the annual value of loss harvesting near 1% of assets for
-an investor who can use every loss (Chaudhuri, Burnham and Lo, *Financial
-Analysts Journal*, 2020, to verify), concentrated in the first years and
-falling as the lots gain (Arnott, Berkin and Ye, *Journal of Wealth
-Management*, 2001, to verify). The `unlimited` convention is the comparable
-one. None of these numbers is used anywhere below.
+Chaudhuri, Burnham and Lo ("An Empirical Evaluation of Tax-Loss-Harvesting
+Alpha", *Financial Analysts Journal*, 2020) put the value of harvesting at
+1.08% a year before trading costs on the 500 largest US stocks from 1926 to
+2018, and at 0.82% once the wash-sale rule is applied, with short-term gains
+taxed at 35% and long-term at 15% ([summary by the
+publisher](https://rpc.cfainstitute.org/research/financial-analysts-journal/2020/empirical-evaluation-tax-loss-harvesting-alpha),
+[abstract](https://dspace.mit.edu/handle/1721.1/135992); the full text was
+not read). The `unlimited` convention with the wash-sale rule is the nearest
+one here, but the markets, tax rates, costs and definition of the advantage
+all differ, so agreement or not in size says little.
+
+Arnott, Berkin and Ye (*Journal of Wealth Management*, 2001) is the usual
+earlier reference; its findings are to verify and none is quoted. No number in
+this section is used below.
 
 ## 3. Results
 
 <!-- traced -->
 
+### How to read the results
+
+H1 is the single primary result. Every other interval, on every page and in
+every table, is descriptive: there are dozens of them, each at the usual
+level on its own, none adjusted for the others, so a few would exclude zero
+by chance alone. Numbers marked *post hoc* were defined after the data were
+seen.
+
 ### 3.1 Tax alpha by start date
 
 Under `netted` the headline H1 is <!-- n:tax_alpha:H1.mean:bp -->−10.1<!-- /n --> (<!-- n:tax_alpha:H1.lo:bp -->−19.1<!-- /n --> to <!-- n:tax_alpha:H1.hi:bp -->−1.1<!-- /n -->) bp a year, with
-the harvester ahead in <!-- n:tax_alpha:H1.ahead:int -->4<!-- /n --> of the markets: harvesting
-lost after tax. The loss is before tax. Every stock has the same expected
-return here, so no strategy can earn a pre-tax return by what it holds, and a
-pre-tax shortfall is trading cost, cash held, and chance. tax_aware paid
-<!-- n:tax_alpha:drag.tax_aware.cost_a_year.mean:num1 -->5.6<!-- /n --> bp of the account a year in
-costs against <!-- n:tax_alpha:drag.no_harvest.cost_a_year.mean:num1 -->0.6<!-- /n --> for the
-baseline and held <!-- n:tax_alpha:drag.tax_aware.cash_share.mean:int -->26<!-- /n --> bp of it in
-cash (table 3.4); at the index's return that accounts for about half of the
-pre-tax part, <!-- n:tax_alpha:H1_pretax.mean:bp -->−14.1<!-- /n --> (<!-- n:tax_alpha:H1_pretax.lo:bp -->−24.0<!-- /n --> to <!-- n:tax_alpha:H1_pretax.hi:bp -->−4.2<!-- /n -->). The tax part, <!-- n:tax_alpha:H1_taxpart.mean:bp -->+4.0<!-- /n --> (<!-- n:tax_alpha:H1_taxpart.lo:bp -->+2.3<!-- /n --> to <!-- n:tax_alpha:H1_taxpart.hi:bp -->+5.8<!-- /n -->),
-is small because netting gives a loss value only against the account's own
-gains, which a never-sell baseline barely has: the carry-forward left unused
-at the end is <!-- n:tax_alpha:H1_carry.mean:pct0 -->33%<!-- /n --> of the opening account. The
-`unlimited` bound, <!-- n:tax_alpha:H1_unl.mean:bp -->+83.0<!-- /n --> (<!-- n:tax_alpha:H1_unl.lo:bp -->+69.6<!-- /n --> to <!-- n:tax_alpha:H1_unl.hi:bp -->+96.4<!-- /n -->), is that carry-forward counted
-in full. An investor with gains elsewhere sits between the two; this study
-cannot say where.
+the harvester ahead in <!-- n:tax_alpha:H1.ahead:int -->4<!-- /n --> of the markets. By the reading fixed in
+advance that is a loss. It is a fragile one: the p-value is
+<!-- n:tax_alpha:H1.p:num3 -->0.030<!-- /n -->, and there are <!-- n:tax_alpha:H1.drops:int -->2<!-- /n --> markets of which leaving out either one puts zero
+inside the interval.
+
+**What the number is made of (post hoc, table 3.4).** The pre-tax part is
+<!-- n:tax_alpha:H1_pretax.mean:bp -->−14.1<!-- /n --> (<!-- n:tax_alpha:H1_pretax.lo:bp -->−24.0<!-- /n --> to <!-- n:tax_alpha:H1_pretax.hi:bp -->−4.2<!-- /n -->). Trading cost is
+<!-- n:tax_alpha:versus.tax_aware.cost.mean:bp -->−6.0<!-- /n --> (<!-- n:tax_alpha:versus.tax_aware.cost.lo:bp -->−6.7<!-- /n --> to <!-- n:tax_alpha:versus.tax_aware.cost.hi:bp -->−5.3<!-- /n -->) of it and cash held
+<!-- n:tax_alpha:versus.tax_aware.cash.mean:bp -->−1.8<!-- /n --> (<!-- n:tax_alpha:versus.tax_aware.cash.lo:bp -->−2.2<!-- /n --> to <!-- n:tax_alpha:versus.tax_aware.cash.hi:bp -->−1.4<!-- /n -->). Most of the rest is what the two accounts
+held: <!-- n:tax_alpha:versus.tax_aware.held.mean:bp -->−6.2<!-- /n --> (<!-- n:tax_alpha:versus.tax_aware.held.lo:bp -->−16.2<!-- /n --> to <!-- n:tax_alpha:versus.tax_aware.held.hi:bp -->+3.7<!-- /n -->). Every stock here has the same expected
+return, so that piece is zero on average by construction, its interval
+contains zero, and more than half of it is the never-harvested account
+beating the index in these markets (<!-- n:tax_alpha:index.no_harvest.held.mean:bp -->+3.8<!-- /n --> (<!-- n:tax_alpha:index.no_harvest.held.lo:bp -->−6.0<!-- /n --> to <!-- n:tax_alpha:index.no_harvest.held.hi:bp -->+13.6<!-- /n -->)). It is
+chance, not a cost of harvesting. Taking it out leaves
+<!-- n:tax_alpha:versus.tax_aware.adjusted.mean:bp -->−3.8<!-- /n --> (<!-- n:tax_alpha:versus.tax_aware.adjusted.lo:bp -->−5.9<!-- /n --> to <!-- n:tax_alpha:versus.tax_aware.adjusted.hi:bp -->−1.8<!-- /n -->) bp a year: the same sign as H1, less than
+half its size, and known far more closely. H1 stays the registered result;
+this is the better guide to what harvesting did.
+
+**The tax part**, <!-- n:tax_alpha:H1_taxpart.mean:bp -->+4.0<!-- /n --> (<!-- n:tax_alpha:H1_taxpart.lo:bp -->+2.3<!-- /n --> to <!-- n:tax_alpha:H1_taxpart.hi:bp -->+5.8<!-- /n -->), is small because
+a netted loss is worth something only against the account's own gains, and
+the never-harvested account realizes few. Before liquidation losses worth
+<!-- n:tax_alpha:H1_carry.mean:pct0 -->33%<!-- /n --> (<!-- n:tax_alpha:H1_carry.lo:pct0 -->25%<!-- /n --> to <!-- n:tax_alpha:H1_carry.hi:pct0 -->40%<!-- /n -->) of the opening account are unused. Most of them then
+offset the gains realized by selling everything, and
+<!-- n:tax_alpha:H1_carry_after.mean:pct1 -->5.5%<!-- /n --> (<!-- n:tax_alpha:H1_carry_after.lo:pct1 -->−0.1%<!-- /n --> to <!-- n:tax_alpha:H1_carry_after.hi:pct1 -->11.1%<!-- /n -->) is left with no value.
+
+**The `unlimited` bound**, <!-- n:tax_alpha:H1_unl.mean:bp -->+83.0<!-- /n --> (<!-- n:tax_alpha:H1_unl.lo:bp -->+69.6<!-- /n --> to <!-- n:tax_alpha:H1_unl.hi:bp -->+96.4<!-- /n -->), is not that
+carry-forward counted in full. From the first start date
+<!-- n:tax_alpha:decomp.unlimited.rate_arbitrage.mean:bp -->+70.4<!-- /n --> of its <!-- n:tax_alpha:decomp.unlimited.a_post.mean:bp -->+83.8<!-- /n --> bp (table 3.3) is the gap
+between the two rates: a short-term loss is refunded at the short-term rate
+now and the gain it leaves behind is taxed at the long-term rate later. It
+assumes gains of the same character elsewhere, without limit. An investor
+with some gains elsewhere sits between the two; this study cannot say where.
+
+**Against the index tracker** tax_aware is <!-- n:tax_alpha:H1_trk.mean:bp -->+2.2<!-- /n --> (<!-- n:tax_alpha:H1_trk.lo:bp -->−4.8<!-- /n --> to <!-- n:tax_alpha:H1_trk.hi:bp -->+9.1<!-- /n -->).
+That comparison flatters it: the tracker held <!-- n:tax_alpha:index.index_tracker.cash_share.mean:int -->100<!-- /n --> bp of the account in cash
+on average, which cost it <!-- n:tax_alpha:index.index_tracker.cash.mean:bp -->−8.0<!-- /n --> bp a year against
+<!-- n:tax_alpha:index.tax_aware.cash.mean:bp -->−2.1<!-- /n --> for tax_aware. The tracker is not an exact copy of the index either:
+its tracking error is <!-- n:tax_alpha:te.index_tracker.mean:te -->20<!-- /n --> bp. Section 5 says where its cash comes from.
 
 <!-- gen:r1-table -->
 Table 3.1. Advantage in bp a year: mean of market means (95% interval). `python -m openharvest.study tax-alpha`, manifest `results/tax_alpha/manifest.json`.
@@ -371,24 +418,28 @@ Table 3.3. The advantage over no_harvest in parts, start day 0, bp a year (95% i
 | unlimited | threshold | −9.4 (−20.4 to +1.5) | +64.7 (+53.9 to +75.4) | +26.7 (+14.7 to +38.8) | +82.0 (+62.7 to +101.2) | +61.3 (+42.3 to +80.4) | +143.3 (+116.7 to +169.9) |
 <!-- /gen:r1-decomp -->
 
-<!-- gen:r1-drag -->
-Table 3.4. What the pre-tax part is made of, start day 0, netted, bp of the account's value (95% interval over markets). `python -m openharvest.study tax-alpha`, manifest `results/tax_alpha/manifest.json`.
+<!-- gen:r1-split -->
+Table 3.4. Post hoc: what the pre-tax part is made of, netted, all start dates, bp a year (95% interval over markets). The four parts add to the first column. `python -m openharvest.study tax-alpha`, manifest `results/tax_alpha/manifest.json`.
 
-| Strategy | Trading cost, a year | Cash held, on average |
-|---|---:|---:|
-| tax_aware | 5.6 (4.7 to 6.5) | 25.8 (23.6 to 28.0) |
-| threshold | 2.9 (2.3 to 3.4) | 2.8 (2.4 to 3.1) |
-| index_tracker | 0.8 (0.7 to 0.8) | 94.2 (76.7 to 111.6) |
-| no_harvest | 0.6 (0.6 to 0.7) | 2.4 (2.2 to 2.7) |
-<!-- /gen:r1-drag -->
+| Comparison | Pre-tax part | Trading cost | Cash held | What was held | Compounding | After tax, less what was held | Average cash, bp of value |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| tax_aware less the index | −10.8 (−17.1 to −4.4) | −6.2 (−6.9 to −5.5) | −2.1 (−2.6 to −1.6) | −2.5 (−8.8 to +3.9) | +0.1 (0.0 to +0.2) | – | 26.8 |
+| threshold less the index | −12.1 (−28.6 to +4.3) | −3.1 (−3.6 to −2.6) | −0.4 (−0.8 to 0.0) | −7.9 (−24.2 to +8.3) | −0.7 (−1.8 to +0.4) | – | 2.7 |
+| index_tracker less the index | −6.1 (−8.4 to −3.7) | −0.4 (−0.4 to −0.3) | −8.0 (−10.1 to −6.0) | −0.3 (−1.6 to +0.9) | +2.7 (+2.1 to +3.2) | – | 100.0 |
+| no_harvest less the index | +3.4 (−6.3 to +13.0) | −0.2 (−0.3 to −0.2) | −0.3 (−0.6 to 0.0) | +3.8 (−6.0 to +13.6) | +0.1 (−0.2 to +0.5) | – | 2.4 |
+| tax_aware over no_harvest | −14.1 (−24.0 to −4.2) | −6.0 (−6.7 to −5.3) | −1.8 (−2.2 to −1.4) | −6.2 (−16.2 to +3.7) | −0.1 (−0.5 to +0.3) | −3.8 (−5.9 to −1.8) | – |
+| threshold over no_harvest | −15.5 (−29.3 to −1.7) | −2.9 (−3.4 to −2.4) | 0.0 (−0.3 to +0.2) | −11.7 (−25.2 to +1.7) | −0.8 (−1.9 to +0.2) | +0.4 (−1.7 to +2.5) | – |
+| index_tracker over no_harvest | −9.4 (−19.3 to +0.5) | −0.1 (−0.2 to −0.1) | −7.7 (−9.7 to −5.7) | −4.1 (−14.1 to +5.8) | +2.5 (+1.9 to +3.1) | −8.1 (−11.1 to −5.1) | – |
+<!-- /gen:r1-split -->
 
 ### 3.2 Decay, and the restart from deposits
 
 The harvest fades as lots climb above their cost: H2 is
-<!-- n:decay:H2.mean:pct0 -->33%<!-- /n --> (<!-- n:decay:H2.lo:pct0 -->25%<!-- /n --> to <!-- n:decay:H2.hi:pct0 -->42%<!-- /n -->). Quarterly deposits buy new lots, but at
-<!-- n:decay:H2_dep.mean:pct0 -->42%<!-- /n --> (<!-- n:decay:H2_dep.lo:pct0 -->32%<!-- /n --> to <!-- n:decay:H2_dep.hi:pct0 -->53%<!-- /n -->) the ratio is not clearly different. A lump sum
-equal to the opening account restarts it for a year: the year it arrives
-recognizes <!-- n:decay:H2_lump.mean:num2 -->3.52<!-- /n --> (<!-- n:decay:H2_lump.lo:num2 -->2.17<!-- /n --> to <!-- n:decay:H2_lump.hi:num2 -->4.87<!-- /n -->) times the losses of the year before.
+<!-- n:decay:H2.mean:pct0 -->33%<!-- /n --> (<!-- n:decay:H2.lo:pct0 -->25%<!-- /n --> to <!-- n:decay:H2.hi:pct0 -->42%<!-- /n -->). Quarterly deposits buy new lots and slow the
+fade a little: the ratio is <!-- n:decay:H2_dep.mean:pct0 -->42%<!-- /n --> (<!-- n:decay:H2_dep.lo:pct0 -->32%<!-- /n --> to <!-- n:decay:H2_dep.hi:pct0 -->53%<!-- /n -->), and paired by market (post
+hoc) it is higher by <!-- n:decay:H2_dep_diff.mean:num3 -->0.089<!-- /n --> (<!-- n:decay:H2_dep_diff.lo:num3 -->0.068<!-- /n --> to <!-- n:decay:H2_dep_diff.hi:num3 -->0.111<!-- /n -->). A lump sum equal to the
+opening account restarts it for a year: the year it arrives recognizes
+<!-- n:decay:H2_lump.mean:num2 -->3.52<!-- /n --> (<!-- n:decay:H2_lump.lo:num2 -->2.17<!-- /n --> to <!-- n:decay:H2_lump.hi:num2 -->4.87<!-- /n -->) times the losses of the year before.
 
 <!-- gen:r2-table -->
 Table 3.5. Losses recognized on sales in each year of the run, as a share of the account's value at the start of that year, mean over 20 markets; the last column is the pre-registered ratio with its 95% interval. `python -m openharvest.study decay`, manifest `results/decay/manifest.json`.
@@ -409,8 +460,18 @@ Tracking error rises steeply as names are cut, from
 <!-- n:name_cap:H3.te_full.mean:te -->52<!-- /n --> bp with every name to <!-- n:name_cap:H3.te.mean:te -->194<!-- /n --> (<!-- n:name_cap:H3.te.lo:te -->189<!-- /n --> to <!-- n:name_cap:H3.te.hi:te -->198<!-- /n -->)
 bp at <!-- n:name_cap:H3_cap:int -->60<!-- /n -->. The optimizer's forecast stays within a few
 percent of the realized figure because it sees the generator's own
-covariance; result 5 asks what fitted models do. A cap also costs after tax,
-<!-- n:name_cap:H3.a_post.mean:bp -->−34.1<!-- /n --> (<!-- n:name_cap:H3.a_post.lo:bp -->−60.6<!-- /n --> to <!-- n:name_cap:H3.a_post.hi:bp -->−7.7<!-- /n -->) bp a year at <!-- n:name_cap:H3_cap:int -->60<!-- /n --> names.
+covariance; result 5 asks what fitted models do.
+
+After tax, tax_aware with at most <!-- n:name_cap:H3_cap:int -->60<!-- /n --> names is
+<!-- n:name_cap:H3.a_post.mean:bp -->−34.1<!-- /n --> (<!-- n:name_cap:H3.a_post.lo:bp -->−60.6<!-- /n --> to <!-- n:name_cap:H3.a_post.hi:bp -->−7.7<!-- /n -->) bp a year against the never-harvested
+account. Most of that is idle cash, not the price of holding fewer names. The
+capped accounts sat on cash (post hoc, table 3.6b): at <!-- n:name_cap:H3_cap:int -->60<!-- /n --> names <!-- n:name_cap:H3.cash_share.mean:te -->415<!-- /n --> (<!-- n:name_cap:H3.cash_share.lo:te -->362<!-- /n --> to <!-- n:name_cap:H3.cash_share.hi:te -->468<!-- /n -->) bp of
+the account on average, and the index return that cash missed was
+<!-- n:name_cap:H3.cash.mean:bp -->−36.8<!-- /n --> (<!-- n:name_cap:H3.cash.lo:bp -->−49.2<!-- /n --> to <!-- n:name_cap:H3.cash.hi:bp -->−24.4<!-- /n -->) bp a year out of a pre-tax shortfall against the index
+of <!-- n:name_cap:H3.total.mean:bp -->−40.3<!-- /n --> (<!-- n:name_cap:H3.total.lo:bp -->−69.7<!-- /n --> to <!-- n:name_cap:H3.total.hi:bp -->−10.9<!-- /n -->). What was held made no measurable difference:
+<!-- n:name_cap:H3.held.mean:bp -->+6.1<!-- /n --> (<!-- n:name_cap:H3.held.lo:bp -->−25.5<!-- /n --> to <!-- n:name_cap:H3.held.hi:bp -->+37.7<!-- /n -->). The suspected cause is that the optimizer
+prices cash only through tracking error, so when names are few, holding less
+of each lowers variance. That was not tested; a fully invested run would.
 
 <!-- gen:r3-table -->
 Table 3.6. tax_aware with a cap on names held, start day 0, netted, 95% intervals. `python -m openharvest.study name-cap`, manifest `results/name_cap/manifest.json`.
@@ -424,20 +485,44 @@ Table 3.6. tax_aware with a cap on names held, start day 0, netted, 95% interval
 | 500 (no cap) | 52 (49 to 55) | 50 (47 to 52) | 1.00 (1.00 to 1.00) | −6.4 (−16.4 to +3.5) | −0.9 (−12.4 to +10.5) |
 <!-- /gen:r3-table -->
 
+<!-- gen:r3-split -->
+Table 3.6b. Post hoc: what a capped account loses to the index before tax, start day 0, netted, bp a year (95% intervals). `python -m openharvest.study name-cap`, manifest `results/name_cap/manifest.json`.
+
+| Most names | Average cash, bp of value | Pre-tax, less the index | Trading cost | Cash held | What was held | Compounding |
+|---|---:|---:|---:|---:|---:|---:|
+| 30 | 834 (736 to 933) | −73.3 (−127.0 to −19.6) | −8.2 (−9.1 to −7.4) | −72.6 (−97.0 to −48.2) | +5.9 (−48.9 to +60.7) | +1.6 (+0.5 to +2.6) |
+| 60 | 415 (362 to 468) | −40.3 (−69.7 to −10.9) | −8.8 (−9.9 to −7.7) | −36.8 (−49.2 to −24.4) | +6.1 (−25.5 to +37.7) | −0.8 (−1.3 to −0.4) |
+| 120 | 169 (144 to 194) | −19.6 (−38.1 to −1.1) | −8.3 (−9.4 to −7.2) | −14.7 (−21.2 to −8.2) | +4.3 (−15.8 to +24.4) | −0.9 (−1.2 to −0.7) |
+| 250 | 50 (45 to 55) | −15.0 (−24.9 to −5.1) | −7.9 (−9.0 to −6.9) | −4.3 (−5.8 to −2.8) | −2.5 (−12.5 to +7.6) | −0.3 (−0.4 to −0.1) |
+| 500 (no cap) | 26 (24 to 28) | −9.7 (−18.2 to −1.3) | −6.1 (−6.8 to −5.4) | −2.3 (−3.2 to −1.4) | −1.3 (−9.7 to +7.1) | 0.0 (−0.1 to +0.2) |
+<!-- /gen:r3-split -->
+
 ### 3.4 The onboarding frontier
 
-The legacy portfolios had an embedded gain of only
-<!-- n:onboarding:H4.embedded.mean:pctv1 -->5.5%<!-- /n --> of their value on average, with losses
-on many stocks, so this result cannot show the trade-off it was built for.
-Selling everything cost <!-- n:onboarding:H4.liq.tax1.mean:pctv2 -->1.12%<!-- /n --> of the account in
-tax; tax_aware at the middle aversion realized net losses
-(<!-- n:onboarding:H4.mid.tax1.mean:pctv2 -->−5.72%<!-- /n --> (<!-- n:onboarding:H4.mid.tax1.lo:pctv2 -->−9.05%<!-- /n --> to <!-- n:onboarding:H4.mid.tax1.hi:pctv2 -->−2.38%<!-- /n -->), negative being losses, worth something
-only against other gains) and tracked at <!-- n:onboarding:H4.mid.te1.mean:te -->82<!-- /n --> (<!-- n:onboarding:H4.mid.te1.lo:te -->76<!-- /n --> to <!-- n:onboarding:H4.mid.te1.hi:te -->88<!-- /n -->) bp,
-against <!-- n:onboarding:H4.hold.te1.mean:te -->785<!-- /n --> bp for keeping the portfolio. The
-lower the aversion, the more losses it realized and the worse it tracked: no
-trade-off at all when there is little gain to defer. A real legacy portfolio
-with large old gains is the case that matters, and the real-data run supplies
-it.
+The legacy portfolios' embedded gain at the handover was
+<!-- n:onboarding:H4.embedded.mean:pctv1 -->5.5%<!-- /n --> (<!-- n:onboarding:H4.embedded.lo:pctv1 -->−7.6%<!-- /n --> to <!-- n:onboarding:H4.embedded.hi:pctv1 -->18.6%<!-- /n -->) of their value on average, but
+from market to market it ran from <!-- n:onboarding:H4.embedded.min:pctv1 -->−59.2%<!-- /n --> to <!-- n:onboarding:H4.embedded.max:pctv1 -->48.7%<!-- /n -->. The averages in table
+3.7 mix portfolios with large gains and portfolios with large losses.
+
+There is a trade-off, and it runs the expected way. From the highest risk
+aversion to the lowest, first-year tax falls from
+<!-- n:onboarding:H4.high.tax1.mean:pctv2 -->−2.33%<!-- /n --> to <!-- n:onboarding:H4.low.tax1.mean:pctv2 -->−8.53%<!-- /n --> of the account while tracking error rises
+from <!-- n:onboarding:H4.high.te1.mean:te -->20<!-- /n --> to <!-- n:onboarding:H4.low.te1.mean:te -->617<!-- /n --> bp. A negative tax means more losses than gains were
+realized, worth something only against other gains. At the middle aversion
+the tax is <!-- n:onboarding:H4.mid.tax1.mean:pctv2 -->−5.72%<!-- /n --> (<!-- n:onboarding:H4.mid.tax1.lo:pctv2 -->−9.05%<!-- /n --> to <!-- n:onboarding:H4.mid.tax1.hi:pctv2 -->−2.38%<!-- /n -->) and tracking error
+<!-- n:onboarding:H4.mid.te1.mean:te -->82<!-- /n --> (<!-- n:onboarding:H4.mid.te1.lo:te -->76<!-- /n --> to <!-- n:onboarding:H4.mid.te1.hi:te -->88<!-- /n -->) bp, against <!-- n:onboarding:H4.hold.te1.mean:te -->785<!-- /n --> bp for keeping the portfolio. Selling
+everything cost <!-- n:onboarding:H4.liq.tax1.mean:pctv2 -->1.12%<!-- /n --> (<!-- n:onboarding:H4.liq.tax1.lo:pctv2 -->−1.90%<!-- /n --> to <!-- n:onboarding:H4.liq.tax1.hi:pctv2 -->4.14%<!-- /n -->), which cannot be
+told from zero.
+
+The registered form of H4, the tax as a share of what selling everything
+realizes, is <!-- n:onboarding:H4.mid.tax1_share.mean:num2 -->1.22<!-- /n --> (<!-- n:onboarding:H4.mid.tax1_share.lo:num2 -->−0.94<!-- /n --> to <!-- n:onboarding:H4.mid.tax1_share.hi:num2 -->3.38<!-- /n -->). It says nothing: the denominator is near
+zero in some markets and negative in others.
+
+The case the question is about is a portfolio with a large gain. In the
+<!-- n:onboarding:H4.gain.markets:int -->7<!-- /n --> markets where the gain was over <!-- n:onboarding:H4.gain_floor:int -->15<!-- /n -->% (post hoc, table 3.7b; the
+threshold was chosen after seeing the data), selling everything costs real
+tax and a gradual move defers most of it for a moderate tracking error.
+That is few markets, and real legacy portfolios may hold more gain still.
 
 <!-- gen:r4-table -->
 Table 3.7. Moving a 20-stock legacy portfolio in (95% intervals over markets). Tax is each sale's gain at its own term's rate, losses offset. `python -m openharvest.study onboarding`, manifest `results/onboarding/manifest.json`.
@@ -455,33 +540,61 @@ Table 3.7. Moving a 20-stock legacy portfolio in (95% intervals over markets). T
 | keep the legacy portfolio | −0.10 (−0.31 to 0.11) | 785 (747 to 823) | −0.79 (−1.29 to −0.29) | 797 (746 to 849) |
 <!-- /gen:r4-table -->
 
+<!-- gen:r4-gain -->
+Table 3.7b. Post hoc: the first year of table 3.7, by the legacy portfolio's gain at the handover; tax in % of value (95% intervals over markets). `python -m openharvest.study onboarding`, manifest `results/onboarding/manifest.json`.
+
+| After the handover | Tax, gain over 15% (7 markets) | Tracking error, bp | Tax, the other 13 markets | Tracking error, bp |
+|---|---:|---:|---:|---:|
+| tax_aware, risk aversion 1 | −3.43 (−5.92 to −0.94) | 715 (630 to 800) | −11.27 (−14.51 to −8.03) | 564 (480 to 649) |
+| tax_aware, risk aversion 3 | −3.50 (−6.01 to −0.99) | 695 (606 to 785) | −11.29 (−14.47 to −8.10) | 515 (428 to 603) |
+| tax_aware, risk aversion 10 | −2.67 (−5.65 to 0.31) | 476 (417 to 534) | −10.77 (−14.26 to −7.27) | 304 (254 to 354) |
+| tax_aware, risk aversion 30 | −1.01 (−4.32 to 2.30) | 241 (204 to 278) | −10.24 (−13.84 to −6.63) | 144 (131 to 158) |
+| tax_aware, risk aversion 100 | 0.88 (−2.72 to 4.48) | 94 (83 to 105) | −9.27 (−12.78 to −5.76) | 76 (71 to 81) |
+| tax_aware, risk aversion 300 | 2.36 (−1.33 to 6.05) | 44 (38 to 50) | −7.98 (−11.45 to −4.51) | 40 (36 to 44) |
+| tax_aware, risk aversion 1000 | 4.12 (0.64 to 7.59) | 19 (16 to 22) | −5.80 (−9.03 to −2.56) | 20 (18 to 22) |
+| sell everything (index_tracker) | 7.41 (4.64 to 10.18) | 8 (7 to 9) | −2.27 (−5.34 to 0.80) | 14 (10 to 18) |
+| keep the legacy portfolio | −0.03 (−0.52 to 0.47) | 792 (716 to 868) | −0.14 (−0.38 to 0.10) | 781 (730 to 832) |
+<!-- /gen:r4-gain -->
+
 ### 3.5 Risk-model accuracy
 
-Scored on the portfolios the backtests held, every model is close to
-right. The fundamental model's bias statistic is
-<!-- n:risk_accuracy:H5.fundamental.bias.mean:num2 -->1.00<!-- /n --> (<!-- n:risk_accuracy:H5.fundamental.bias.lo:num2 -->0.99<!-- /n --> to <!-- n:risk_accuracy:H5.fundamental.bias.hi:num2 -->1.00<!-- /n -->). Principal components,
-<!-- n:risk_accuracy:H5.pca.bias.mean:num2 -->0.99<!-- /n --> (<!-- n:risk_accuracy:H5.pca.bias.lo:num2 -->0.98<!-- /n --> to <!-- n:risk_accuracy:H5.pca.bias.hi:num2 -->1.00<!-- /n -->), and Ledoit-Wolf,
-<!-- n:risk_accuracy:H5.ledoit_wolf.bias.mean:num2 -->0.96<!-- /n --> (<!-- n:risk_accuracy:H5.ledoit_wolf.bias.lo:num2 -->0.95<!-- /n --> to <!-- n:risk_accuracy:H5.ledoit_wolf.bias.hi:num2 -->0.97<!-- /n -->), sit below one: they forecast a
-little too much risk, Ledoit-Wolf the most. The generator's covariance is the control. The
-sectors the fundamental model uses are the generator's own, which flatters
-it.
+The generator's covariance is the control: it is right by construction, and
+reads <!-- n:risk_accuracy:H5.truth.bias.mean:num2 -->1.00<!-- /n --> (<!-- n:risk_accuracy:H5.truth.bias.lo:num2 -->0.99<!-- /n --> to <!-- n:risk_accuracy:H5.truth.bias.hi:num2 -->1.01<!-- /n -->). A fitted model's error is its distance
+from the control on the same markets, not from one, and not from the band of
+<!-- n:risk_accuracy:band_lo:num2 -->0.83<!-- /n --> to <!-- n:risk_accuracy:band_hi:num2 -->1.17<!-- /n --> in section 2.5: that band is for a single portfolio, and a mean
+over thousands is held to a far tighter standard. (The statistic also reads
+<!-- n:risk_accuracy:perfect:num3 -->0.988<!-- /n --> on average for a perfect forecast of independent normal returns,
+because it is taken about the mean of the days scored.)
+
+Against the control (post hoc) the mean statistic differs by
+<!-- n:risk_accuracy:H5.fundamental.excess.mean:num3 -->−0.005<!-- /n --> (<!-- n:risk_accuracy:H5.fundamental.excess.lo:num3 -->−0.009<!-- /n --> to <!-- n:risk_accuracy:H5.fundamental.excess.hi:num3 -->−0.001<!-- /n -->) for the fundamental model,
+<!-- n:risk_accuracy:H5.pca.excess.mean:num3 -->−0.012<!-- /n --> (<!-- n:risk_accuracy:H5.pca.excess.lo:num3 -->−0.015<!-- /n --> to <!-- n:risk_accuracy:H5.pca.excess.hi:num3 -->−0.009<!-- /n -->) for principal components and
+<!-- n:risk_accuracy:H5.ledoit_wolf.excess.mean:num3 -->−0.038<!-- /n --> (<!-- n:risk_accuracy:H5.ledoit_wolf.excess.lo:num3 -->−0.044<!-- /n --> to <!-- n:risk_accuracy:H5.ledoit_wolf.excess.hi:num3 -->−0.033<!-- /n -->) for Ledoit-Wolf: each forecast slightly
+too much risk for the average portfolio, by a few percent at most. Pooled
+over portfolios, which weights the ones that track loosely, the differences
+are <!-- n:risk_accuracy:H5.fundamental.excess_ratio.mean:num3 -->0.005<!-- /n --> (<!-- n:risk_accuracy:H5.fundamental.excess_ratio.lo:num3 -->−0.001<!-- /n --> to <!-- n:risk_accuracy:H5.fundamental.excess_ratio.hi:num3 -->0.011<!-- /n -->),
+<!-- n:risk_accuracy:H5.pca.excess_ratio.mean:num3 -->−0.011<!-- /n --> (<!-- n:risk_accuracy:H5.pca.excess_ratio.lo:num3 -->−0.017<!-- /n --> to <!-- n:risk_accuracy:H5.pca.excess_ratio.hi:num3 -->−0.006<!-- /n -->) and
+<!-- n:risk_accuracy:H5.ledoit_wolf.excess_ratio.mean:num3 -->−0.008<!-- /n --> (<!-- n:risk_accuracy:H5.ledoit_wolf.excess_ratio.lo:num3 -->−0.015<!-- /n --> to <!-- n:risk_accuracy:H5.ledoit_wolf.excess_ratio.hi:num3 -->−0.001<!-- /n -->): about a percent or less, which
+suggests Ledoit-Wolf's gap is mostly in the closely tracking portfolios. The sectors
+the fundamental model uses are the generator's own, which flatters it.
 
 <!-- gen:r5-table -->
 Table 3.8. Forecasts of tracking error for the portfolios of results 1, 3 and 4, scored over the next 63 trading days (1 is right; 95% intervals over markets). `python -m openharvest.study risk-accuracy`, manifest `results/risk_accuracy/manifest.json`.
 
-| Model | Bias statistic | Realized over forecast, pooled | Inside 0.83 to 1.17 |
-|---|---:|---:|---:|
-| Generator's covariance | 1.00 (0.99 to 1.01) | 1.00 (0.98 to 1.02) | 93% |
-| Fundamental | 1.00 (0.99 to 1.00) | 1.01 (0.98 to 1.03) | 89% |
-| Principal components | 0.99 (0.98 to 1.00) | 0.99 (0.97 to 1.01) | 91% |
-| Ledoit-Wolf | 0.96 (0.95 to 0.97) | 0.99 (0.97 to 1.01) | 85% |
+| Model | Bias statistic | Less the control | Realized over forecast, pooled | Portfolios inside 0.83 to 1.17 |
+|---|---:|---:|---:|---:|
+| Generator's covariance | 1.00 (0.99 to 1.01) | – | 1.00 (0.98 to 1.02) | 93% |
+| Fundamental | 1.00 (0.99 to 1.00) | −0.005 (−0.009 to −0.001) | 1.01 (0.98 to 1.03) | 89% |
+| Principal components | 0.99 (0.98 to 1.00) | −0.012 (−0.015 to −0.009) | 0.99 (0.97 to 1.01) | 91% |
+| Ledoit-Wolf | 0.96 (0.95 to 0.97) | −0.038 (−0.044 to −0.033) | 0.99 (0.97 to 1.01) | 85% |
 <!-- /gen:r5-table -->
 
 Traded on, the order turns. With Ledoit-Wolf in the optimizer,
 realized tracking error was <!-- n:risk_accuracy:loop.ledoit_wolf.ratio.mean:num2 -->1.32<!-- /n --> (<!-- n:risk_accuracy:loop.ledoit_wolf.ratio.lo:num2 -->1.27<!-- /n --> to <!-- n:risk_accuracy:loop.ledoit_wolf.ratio.hi:num2 -->1.38<!-- /n -->)
-times the forecast: an optimizer seeks out the portfolios whose risk its model
-understates, and a full sample covariance has many such directions. The factor
-models stayed close to one. Ledoit-Wolf also takes
+times the forecast. A plausible reason, not tested here, is that an optimizer
+seeks out the portfolios whose risk its model understates, and a covariance
+estimated stock by stock has many such directions. The factor models stayed
+close to one. Ledoit-Wolf also takes
 <!-- n:risk_accuracy:loop.ledoit_wolf.per_call.mean:num1 -->2.5<!-- /n --> s a decision against
 <!-- n:risk_accuracy:loop.truth.per_call.mean:num3 -->0.062<!-- /n --> s with a factor model, which
 is why 5b is five markets.
@@ -497,14 +610,30 @@ Table 3.9. tax_aware trading on each model, 5 markets, 504 days each. `python -m
 | Ledoit-Wolf | 89 (77 to 102) | 1.32 (1.27 to 1.38) | 2.514 |
 <!-- /gen:r5-loop -->
 
+### 3.6 Bootstrap check
+
+<!-- gen:boot -->
+Table 3.10. The headline numbers in bp a year whose bootstrap interval has an end more than 1 bp from the t-interval's, as section 2.5 asks. Within it: H1-thr; H1-trk; H3, tracking error; H6-cost, no cost; H6-cost, 20 bp.
+
+| Id | Mean | t-interval | Bootstrap |
+|---|---:|---:|---:|
+| H1 | −10.1 | −19.1 to −1.1 | −18.8 to −2.5 |
+| H1-pre | −3.9 | −15.1 to +7.2 | −14.5 to +5.4 |
+| H1-unl | +83.0 | +69.6 to +96.4 | +71.3 to +95.3 |
+| H3, after tax | −34.1 | −60.6 to −7.7 | −58.3 to −10.2 |
+| H6-exit | +0.3 | −10.9 to +11.5 | −9.2 to +11.2 |
+<!-- /gen:boot -->
+
 ## 4. Sensitivity
 
 Raising the cost from the base to the highest changes tax_aware's after-tax
 advantage by <!-- n:sensitivity:H6.shift0.002.tax_aware.mean:bp -->−15.6<!-- /n --> (<!-- n:sensitivity:H6.shift0.002.tax_aware.lo:bp -->−21.2<!-- /n --> to <!-- n:sensitivity:H6.shift0.002.tax_aware.hi:bp -->−9.9<!-- /n -->) bp a year, paired by
 market, and the threshold rule's by <!-- n:sensitivity:H6.shift0.002.threshold.mean:bp -->−7.4<!-- /n --> (<!-- n:sensitivity:H6.shift0.002.threshold.lo:bp -->−12.4<!-- /n --> to <!-- n:sensitivity:H6.shift0.002.threshold.hi:bp -->−2.4<!-- /n -->).
 At no cost tax_aware's advantage is <!-- n:sensitivity:H6.cost0.tax_aware.mean:bp -->−0.4<!-- /n --> (<!-- n:sensitivity:H6.cost0.tax_aware.lo:bp -->−6.8<!-- /n --> to <!-- n:sensitivity:H6.cost0.tax_aware.hi:bp -->+5.9<!-- /n -->):
-with costs gone, harvesting under netting is about break-even. Costs barely
-move the decay of result 2. The exits placeholder moves the headline by
+with costs gone, harvesting under netting cannot be told from break-even.
+Costs barely move the decay of result 2. The exits placeholder, markets with
+no delistings or worthless exits but with their mergers
+(<!-- n:calibration:cal.noexit.exits_per_year.mean:num1 -->11.4<!-- /n --> exits a year remain against <!-- n:calibration:cal.base.exits_per_year.mean:num1 -->16.0<!-- /n -->), moves the headline by
 <!-- n:sensitivity:H6.exits.diff.mean:bp -->+0.3<!-- /n --> (<!-- n:sensitivity:H6.exits.diff.lo:bp -->−10.9<!-- /n --> to <!-- n:sensitivity:H6.exits.diff.hi:bp -->+11.5<!-- /n -->) bp, a comparison by seed that is not a true
 pairing.
 
@@ -534,26 +663,51 @@ Table 4.2. The other results at other costs, and the exits placeholder (95% inte
 | Result 4: sell everything (index_tracker), 5 bp: first-year tax, % / tracking error, bp | 1.12 (−1.90 to 4.14) / 12 (9 to 15) |
 | Result 4: tax_aware, risk aversion 100, 20 bp: first-year tax, % / tracking error, bp | −5.96 (−9.34 to −2.58) / 83 (77 to 89) |
 | Result 4: sell everything (index_tracker), 20 bp: first-year tax, % / tracking error, bp | 1.05 (−1.98 to 4.08) / 12 (9 to 15) |
-| Result 1 on markets with no exits, start day 0 | −6.1 (−14.2 to +1.9) |
-| The same markets' seeds with exits | −6.4 (−16.4 to +3.5) |
+| Result 1 on markets with no delistings or worthless exits, start day 0 | −6.1 (−14.2 to +1.9) |
+| The same seeds with them | −6.4 (−16.4 to +3.5) |
 | Difference by seed (not a true pairing) | +0.3 (−10.9 to +11.5) |
 <!-- /gen:r6-other -->
 
 ### Runs behind each table
 
 <!-- gen:runs -->
-| Figure | Runs read | Code of the runs | From an uncommitted tree |
-|---|---:|---|---:|
-| `calibration` | 0 | – | 0 |
-| `tax_alpha` | 1,480 | 82cc6ff | 0 |
-| `decay` | 180 | 82cc6ff | 0 |
-| `name_cap` | 120 | 82cc6ff | 0 |
-| `onboarding` | 260 | 8aecb6f | 0 |
-| `risk_accuracy` | 920 | 82cc6ff, 8aecb6f | 0 |
-| `sensitivity` | 460 | 82cc6ff | 0 |
+| Figure | Runs read | Code of the runs | From an uncommitted tree | Design runs missing |
+|---|---:|---|---:|---:|
+| `calibration` | 0 | – | 0 | 0 |
+| `tax_alpha` | 1,400 | 82cc6ff | 0 | 0 |
+| `decay` | 180 | 82cc6ff | 0 | 0 |
+| `name_cap` | 120 | 82cc6ff | 0 | 0 |
+| `onboarding` | 260 | 8aecb6f | 0 | 0 |
+| `risk_accuracy` | 920 | 82cc6ff, 8aecb6f | 0 | 0 |
+| `sensitivity` | 460 | 82cc6ff | 0 | 0 |
 <!-- /gen:runs -->
 
 <!-- /traced -->
+
+## Against the first synthetic study
+
+`docs/backtest.md` records an earlier study on 10 markets in which tax_aware
+was *ahead* of never harvesting under `netted`, by 11.2 bp a year, with a tax
+part of 15.0. H1 has the other sign. The review of this study traced the
+difference by running the earlier design again on the present code (10
+markets, 10 start dates, runs of 3.7 to 15 years, 300 runs; not part of this
+study's outputs):
+
+| tax_aware over no_harvest, netted, bp a year | Earlier study, as recorded | Its design, run again | This study |
+|---|---:|---:|---:|
+| Before liquidation | +11.2 | +8.8 | <!-- n:tax_alpha:H1_pre.mean:bp -->−3.9<!-- /n --> |
+| After liquidation | not reported | −0.4 (−10.8 to +10.0) | <!-- n:tax_alpha:H1.mean:bp -->−10.1<!-- /n --> (<!-- n:tax_alpha:H1.lo:bp -->−19.1<!-- /n --> to <!-- n:tax_alpha:H1.hi:bp -->−1.1<!-- /n -->) |
+| Pre-tax part | −3.8 | −5.0 | <!-- n:tax_alpha:H1_pretax.mean:bp -->−14.1<!-- /n --> |
+| Trading cost | not reported | −6.1 | <!-- n:tax_alpha:versus.tax_aware.cost.mean:bp -->−6.0<!-- /n --> |
+| Cash held | not reported | −2.3 | <!-- n:tax_alpha:versus.tax_aware.cash.mean:bp -->−1.8<!-- /n --> |
+| What was held (chance here) | not reported | +2.9 | <!-- n:tax_alpha:versus.tax_aware.held.mean:bp -->−6.2<!-- /n --> |
+| Tax part, after liquidation | not reported | +4.6 | <!-- n:tax_alpha:H1_taxpart.mean:bp -->+4.0<!-- /n --> |
+
+About 9 bp is the definition: the earlier figure stops before liquidation and
+leaves the deferred tax unpaid. The other 10 or so is what the accounts
+happened to hold, well inside the noise of either study. The parts that are
+not chance, cost, cash and tax, agree. The 2.4 bp between the record and the
+rerun was not traced; the backtest and optimizer changed in between.
 
 ## 5. Limits
 
@@ -566,7 +720,8 @@ the study built on it.
   is one draw of a recipe nobody knows.
 - **The pre-tax part holds no return from what is held.** Every stock has
   the same expected return and the daily returns are independent, so a
-  strategy's pre-tax part is its trading cost, the cash it holds, and chance.
+  strategy's pre-tax part is its trading cost, the cash it holds, and chance
+  (table 3.4 splits them).
   What a harvester gives up in the real world by holding a slightly different
   portfolio (momentum, reversal, the premium of the stocks it sells) is
   absent. The tax part is what this study can speak to; the after-tax total
@@ -577,6 +732,12 @@ the study built on it.
   tax is never paid. `netted` gives an unused carry-forward no value at the
   end, which understates harvesting for an investor who will use it later;
   `unlimited` overstates it for almost everyone.
+- **The tracker's cash is the smallest trade.** Every account skips trades
+  under 100 dollars, and an account that trades each week toward 500 weights
+  has many of those. On one market over three years the tracker held 96 bp of
+  cash with that floor, 24 bp with a floor of 20 and 1.6 bp with none (a
+  one-off check, not part of the outputs). The floor is the same for all
+  strategies, but the tracker pays most for it.
 - **One optimizer setting** carries the headline (risk aversion as in 2.3);
   result 4 is the only place the setting moves.
 - **Liquidation at the end** is one view of the deferred tax. An investor who
@@ -614,20 +775,30 @@ or a pre-registered definition.
 - **The bias statistic** was first coded as a root mean square of the active
   returns over the forecast; it was changed to the standard deviation that
   section 2.5 defines before any full-study figure was built.
-- **Table 3.4 (trading cost and cash held)** was added after seeing that the
-  headline is negative because of its pre-tax part. It is descriptive and
-  was not pre-registered.
 - **The result-page titles** for results 1 and 5 gained a clause chosen by
-  the data (the tax and pre-tax parts of result 1; the optimizer's realized
-  over forecast tracking error with each model in result 5) after the first
-  full build. The rules are in `web/src/study/findings.ts`.
+  the data after the first full build, and both were rewritten after the
+  review below. They still follow the readings of section 2.5, but their
+  wording was not fixed in advance.
 - **Result 4** was designed to show a trade-off between tax and tracking
-  error; the legacy portfolios turned out to carry little gain, so it does
-  not. The design was kept and the shortfall is reported.
+  error for portfolios with gains; many of the legacy portfolios carried
+  losses instead. The design was kept. H4's registered share of the sell-all
+  tax is reported in 3.4 with the reason it says nothing.
+- **After an independent review on 21 December 2026** these were added, all
+  post hoc and labelled so: the split of the pre-tax part and the estimate
+  without what was held (table 3.4, which replaces a table of cost and cash
+  for the first start date only); the losses left after liquidation; the
+  paired comparison of deposits; the cash of capped accounts (table 3.6b);
+  onboarding by embedded gain (table 3.7b); each risk model less the control;
+  the bootstrap table that section 2.5 asks for (3.10), missing until then;
+  and the comparison with the first study. No run was repeated and no
+  registered number changed. Explanations that the review found wrong were
+  replaced: that a third of the account in losses was worthless at the end,
+  that the `unlimited` bound is that carry-forward counted in full, that
+  result 4 shows no trade-off, and that deposits make no clear difference.
 - **Code versions.** The runner grid ran at commit `82cc6ff`; the custom runs
   (results 4 and 5b) at a later commit whose only changes are in the study
   package, which they need. The engine, ledger, optimizer and risk model are
   the same for both. Each figure's manifest lists the code of its runs.
-- **The quick preset** (tests and the page build only) was shortened after
-  the design was committed, to keep the test suite fast; the full preset is
-  unchanged.
+- **The quick preset** (tests and the page build only) was resized after the
+  design was committed: longer runs, 504 days for 252, on longer markets, 600
+  days for 504. The full preset is unchanged.

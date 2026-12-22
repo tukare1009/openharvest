@@ -33,6 +33,7 @@ export interface Manifest {
   run_code: string[];
   runs_from_dirty_tree: number;
   evidence_caveats: string[];
+  missing_runs: number;
   built: string;
 }
 
@@ -72,11 +73,13 @@ export interface Site {
   code: { git_sha: string; dirty: boolean };
   preset: string;
   market: string;
-  amounts: { initial_cash: number; deposit: number; lump: number; cost: number; costs: number[]; equal_rate: number; wash_days: number };
+  amounts: { initial_cash: number; deposit: number; lump: number; cost: number; costs: number[]; equal_rate: number; min_trade: number; wash_days: number };
   readings: { level: number; negligible_bp: number; boot: number };
   tax: { short_term: number; long_term: number; ordinary: number; dividend: number; loss_cap: number };
   design: { preset: Preset; runner_runs: number; onboarding_runs: number; risk_runs: number; study_id: string };
   evidence_caveats: string[];
+  /** Runs of the design that were not finished when the figures were built. */
+  missing_runs: number;
   results: {
     calibration: Result<{ table: Record<"base" | "noexit", Record<string, { mean: number; min: number; max: number }>> }>;
     tax_alpha: Result<TaxAlpha>;
@@ -90,17 +93,23 @@ export interface Site {
 
 export interface TaxAlpha {
   summary: Record<"a_post" | "a_pre" | "pre_tax" | "tax_part", Row[]>;
-  /** Trading cost a year and average cash, bp of value, start day 0, netted. */
-  drags?: Record<"cash_share" | "cost_a_year", Row[]>;
+  /** Post hoc, netted: each strategy's pre-tax return less the index's, in parts, bp a year. */
+  split_index: Record<"total" | "cost" | "cash" | "held" | "compounding" | "cash_share", Row[]>;
+  /** The same less no_harvest's; `adjusted` is a_post less what was held. */
+  split_versus: Record<"total" | "cost" | "cash" | "held" | "compounding" | "adjusted", Row[]>;
+  tracking_error: Row[];
   by_start: Row[];
   by_start_pre: Row[];
   decomposition: Record<string, Row[]>;
   start_dates: string[];
   carry: Row[];
+  carry_after: Row[];
 }
 export interface Decay {
   curves: Row[];
   halves: Row[];
+  /** Quarterly deposits less none, by market (post hoc). */
+  deposit_diff: Row[];
   lump: Row[];
   lump_year: number;
   cost: string;
@@ -115,6 +124,8 @@ export interface Point {
 }
 export interface Onboarding {
   points: Record<string, Point[]>;
+  /** First year, split by the embedded gain at the handover (post hoc). */
+  by_gain: Record<"gain" | "rest", Point[]>;
   order: string[];
   aversions: number[];
   hold_days: number;
@@ -125,6 +136,9 @@ export interface RiskAccuracy {
   bias: Row[];
   inside: Row[];
   ratio: Row[];
+  /** Each fitted model less the control on the same markets (post hoc). */
+  excess: Row[];
+  excess_ratio: Row[];
   by_family: Row[];
   loop: Record<string, Row[]>;
   own: Row[];

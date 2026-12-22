@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { spread } from "../../src/study/figures";
-import { costKey, plain, sensitivity, taxAlpha } from "../../src/study/findings";
+import { costKey, plain, riskModels, sensitivity, taxAlpha } from "../../src/study/findings";
 import type { Site } from "../../src/study/load";
 import { bps, ends, verdict, withInterval } from "../../src/study/words";
 
@@ -42,11 +42,33 @@ describe("findings", () => {
     expect(plain(taxAlpha(site(iv(-15, -30, -6), iv(0, -1, 1))))).toMatch(/^Harvesting cost 15 bp/);
   });
 
-  it("say why harvesting lost when its tax part was a gain", () => {
-    const s = site(iv(-10, -19, -2), iv(0, -1, 1));
-    const at = { strategy: "tax_aware", baseline: "no_harvest", convention: "netted" };
-    Object.assign(s.results.tax_alpha.data.summary, { tax_part: [{ ...iv(4, 2.3, 5.8), ...at }], pre_tax: [{ ...iv(-14, -24, -6), ...at }] });
-    expect(plain(taxAlpha(s))).toBe("Harvesting cost 10 bp a year after tax: it saved 4 bp of tax and lost 14 bp before tax");
+  const split = (s: Site, held: ReturnType<typeof iv>, adjusted: ReturnType<typeof iv>) =>
+    Object.assign(s.results.tax_alpha.data, { split_versus: { held: [{ ...held, strategy: "tax_aware" }], adjusted: [{ ...adjusted, strategy: "tax_aware" }] } });
+
+  it("say how much of a loss is left without what was held, where that is chance by construction", () => {
+    const s = Object.assign(site(iv(-10, -19, -2), iv(0, -1, 1)), { market: "synthetic" });
+    split(s, iv(-6, -16, 4), iv(-3.8, -5.9, -1.8));
+    expect(plain(taxAlpha(s))).toBe("Harvesting trailed by 10 bp a year after tax; without what looks like chance, by 4 bp");
+  });
+
+  it("do not call it chance on real prices, or when what was held clearly mattered", () => {
+    const real = Object.assign(site(iv(-10, -19, -2), iv(0, -1, 1)), { market: "store" });
+    split(real, iv(-6, -16, 4), iv(-3.8, -5.9, -1.8));
+    expect(plain(taxAlpha(real))).toMatch(/^Harvesting cost 10 bp/);
+    const clear = Object.assign(site(iv(-10, -19, -2), iv(0, -1, 1)), { market: "synthetic" });
+    split(clear, iv(-6, -9, -3), iv(-3.8, -5.9, -1.8));
+    expect(plain(taxAlpha(clear))).toMatch(/^Harvesting cost 10 bp/);
+  });
+
+  it("measure the risk models against the control, and name the one the optimizer strained", () => {
+    const row = (model: string, mean: number) => ({ ...iv(mean, mean - 0.01, mean + 0.01), model });
+    const loop = (risk: string, mean: number, lo: number) => ({ ...iv(mean, lo, mean + 0.1), risk });
+    const s = (lw: ReturnType<typeof loop>) =>
+      ({ results: { risk_accuracy: { data: { excess: [row("pca", -0.012), row("ledoit_wolf", -0.038)], loop: { ratio: [loop("pca", 1.06, 1.0), lw] } } } } }) as unknown as Site;
+    expect(plain(riskModels(s(loop("ledoit_wolf", 1.32, 1.27))))).toBe(
+      "On portfolios already held, the fitted risk models forecast tracking error within 4% of the control; trading on Ledoit-Wolf, the optimizer ran 32% more than it forecast",
+    );
+    expect(plain(riskModels(s(loop("ledoit_wolf", 1.05, 0.98))))).toMatch(/of the control$/);
   });
 
   it("read the costs from the outputs", () => {

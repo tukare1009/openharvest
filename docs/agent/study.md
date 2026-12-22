@@ -17,6 +17,7 @@ defaults to `data/study/<preset>` (git-ignored).
 | Figures only | `... study build --preset P --no-runs` | all `results/` and the site data |
 | Site data | `... study site --preset P --out web/.study` | `site.json`, `manifests/` |
 | Write-up | `... study doc --preset P` (`--check` fails on drift) | fills `<!-- gen -->` and `<!-- n -->` markers in `docs/study.md` |
+| Check the figures | `... study verify --preset P` | nothing: rebuilds every figure from the runs in memory and lists where `results/` differs (about 4 min on full) |
 | Pages | `cd web; npm run build` | `dist/study/`; builds quick data first if `web/.study/site.json` is missing |
 
 Every step resumes: runs with a complete manifest are skipped, a figure is
@@ -32,7 +33,8 @@ rebuilt from what is on disk. Long runs: start them detached
 | full | 1,860 runner + 280 custom | runner 2 h 26 min (mean 28 s a run), custom 14 min | 3.7 min (risk accuracy 72 s, 30,480 forecasts) | the study |
 
 Quick is 2 markets of 600 days: its numbers mean nothing and its tables say
-so only by their market counts. Never quote them.
+so only by their market counts; every page of a site built from it carries a
+banner. Never quote them.
 
 ## Traceability
 
@@ -43,7 +45,15 @@ so only by their market counts. Never quote them.
   `web/e2e/study.spec.ts` fails on any other digit in a page's text.
 - Each figure's manifest lists its run ids, the code shas of those runs and
   how many came from a dirty tree; the pages link it.
-- `tests/test_study_quick.py` recomputes H1 from run manifests and H3 from
+- A figure's manifest holds the hash of each of its files and the preset it
+  was built for. `doc` and `site` refuse a figure whose files changed since or
+  that belongs to another preset, so `doc --check` cannot pass on an edited
+  `data.json`. Only `verify` checks the figures against the runs.
+- Runs missing from a partial build and any evidence caveat are carried to
+  `site.json` (a banner on every page) and to the `evidence` block at the top
+  of `docs/study.md`.
+- `tests/test_study_builders.py` checks each builder's arithmetic on tables
+  made by hand; `tests/test_study_quick.py` recomputes H1 from run manifests and H3 from
   `daily.parquet` without the study code.
 
 ## Moving to real data
@@ -62,13 +72,24 @@ so only by their market counts. Never quote them.
 
 ## Open items
 
-- Literature figures in `docs/study.md` 2.6 are from memory, marked to verify.
+- Arnott, Berkin and Ye (2001) in `docs/study.md` 2.6 is to verify; Chaudhuri,
+  Burnham and Lo (2020) was checked against the publisher's summary and the
+  abstract, not the full text.
+- **Later runs to make** (the review of 2026-12-21 asked for them; neither
+  changes an existing run):
+  - tax_aware with a fully invested constraint, at each name cap. Capped
+    accounts hold much of their value in cash (4% at 60 names), which is most
+    of their after-tax shortfall. Suspected cause: cash has no price in the
+    optimizer except tracking error.
+  - index_tracker with no smallest trade. Its cash (about 1% of the account)
+    comes from the 100-dollar floor, so comparisons against it flatter
+    tax_aware by about 6 bp a year.
 - Result 5b uses five markets: enough to see a model far off, not to rank.
 - The prose around the generated tables in `docs/study.md` and the page
   readings were written for these results. `doc --check` and the page tests
   catch changed numbers, not changed meaning: reread both after a rerun.
-- Result 4's legacy portfolios carried little gain, so the frontier shows no
-  trade-off; a real legacy portfolio, or a generator option for one bought
-  before a rise, is needed.
+- Result 4's legacy portfolios ran from a 59% loss to a 49% gain, and only 7
+  of 20 had a gain over 15%. A real legacy portfolio, or a generator option
+  for one bought before a rise, is needed for more than those seven.
 - `tests/test_data_master.py::test_ids_are_stable_under_any_reordering_and_any_rebuild`
   can hit its Hypothesis deadline under load (not study code).

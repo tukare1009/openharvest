@@ -1,9 +1,12 @@
 """Which runs a figure reads, labelled by the part of the design they belong to.
 
 A :class:`Catalog` is built from a study folder and a preset: every run the
-design names, each verified (its files match ``COMPLETE.json`` and its inputs
-are the ones it was run on, the runner's own rule), with its parameters
-turned into the labels the builders select on. A builder never globs for
+design names, each verified, with its parameters turned into the labels the
+builders select on. A runner run is verified by the runner's own rule: its
+files match ``COMPLETE.json`` and its inputs are the ones it was run on. A
+custom run is checked for its files and its description only; its inputs
+hash needs its market built, and ``study.custom`` compares it whenever the
+``custom`` or ``build`` command runs. A builder never globs for
 runs: it asks the catalog, and lists the run ids it used in its manifest.
 
 Layout of a study folder (``folder``)::

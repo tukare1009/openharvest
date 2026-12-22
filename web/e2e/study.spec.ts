@@ -45,6 +45,14 @@ test.describe("study pages", () => {
     });
   }
 
+  test("a build from the test preset says on every page that its numbers mean nothing", async ({ page }) => {
+    for (const slug of PAGES) {
+      await page.goto(url(slug));
+      const full = /preset full\./.test((await page.locator("footer").textContent()) ?? "");
+      await expect(page.getByRole("note").filter({ hasText: "The numbers mean nothing" }), slug).toHaveCount(full ? 0 : 1);
+    }
+  });
+
   test("a figure's views change with its buttons, by keyboard", async ({ page }) => {
     await page.goto(url("tax-alpha"));
     const fig = page.locator("#by-start");

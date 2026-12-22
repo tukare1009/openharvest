@@ -4,7 +4,7 @@ import N from "../../../components/study/N.astro";
 import Reproduce from "../../../components/study/Reproduce.astro";
 import Say from "../../../components/study/Say.astro";
 import Study from "../../../layouts/Study.astro";
-import { elapsed, int, num, pct, plural } from "../../../lib/format";
+import { elapsed, int, num, numSigned, pct, plural } from "../../../lib/format";
 import { bias, rowIv, type ModelRow } from "../../../study/figures";
 import { riskModels } from "../../../study/findings";
 import { pick, site } from "../../../study/load";
@@ -25,14 +25,15 @@ const [lo, hi] = d.band;
 const loop = (measure: string, m: string) => rowIv(pick(d.loop[measure] ?? [], { risk: m }));
 const inside = (m: string) => rowIv(pick(d.inside, { model: m }));
 const portfolios = r.numbers["portfolios"] as number;
-const LOWER: Record<string, string> = { truth: "the generator's covariance", fundamental: "fundamental", pca: "principal components", ledoit_wolf: "Ledoit-Wolf" };
+const LOWER: Record<string, string> = { truth: "the generator's covariance", fundamental: "the fundamental model", pca: "principal components", ledoit_wolf: "Ledoit-Wolf" };
 const cell = (iv: ReturnType<typeof rowIv>, dp: number) => (iv.lo === null ? "" : ends(iv, dp, false));
-const fund = rowIv(pick(d.bias, { model: "fundamental" }));
+const excess = (m: string) => rowIv(pick(d.excess, { model: m }));
+const excessPooled = (m: string) => rowIv(pick(d.excess_ratio, { model: m }));
+const control = rowIv(pick(d.bias, { model: "truth" }));
+const FITTED = ["fundamental", "pca", "ledoit_wolf"];
 const lw = loop("per_call", "ledoit_wolf");
 const lwLoop = loop("ratio", "ledoit_wolf");
-const lwBias = rowIv(pick(d.bias, { model: "ledoit_wolf" }));
-// Right on held portfolios, wrong in the optimizer: the optimizer finds the model's errors.
-const steered = lwLoop.lo !== null && lwLoop.lo > 1.1 && lwBias.hi !== null && lwBias.hi < 1.05;
+const steered = lwLoop.lo !== null && lwLoop.lo > 1.1;
 const truthCall = loop("per_call", "truth");
 const slow = (lw.mean ?? 0) > 3 * (truthCall.mean ?? Infinity);
 ---
@@ -41,19 +42,26 @@ const slow = (lw.mean ?? 0) > 3 * (truthCall.mean ?? Infinity);
     <p class="kicker">Result 5 of 6</p>
     <h1><Say f={riskModels(s)} /></h1>
     <p class="standfirst">
-      Every portfolio the backtests held at a year end, <N v={int(portfolios)} /> in all, scored against its next <N v={int(p.eval_ahead)} /> trading days. A
-      right forecast gives a bias statistic near one: between <N v={num(lo, 2)} /> and <N v={num(hi, 2)} /> for <N v={pct(s.readings.level, 0)} /> of portfolios.
+      Every portfolio the backtests held at a year end, <N v={int(portfolios)} /> in all, scored against its next <N v={int(p.eval_ahead)} /> trading days. The
+      control is the generator's own covariance, which is right by construction: a model's error is its distance from that.
     </p>
 
-    <Figure id="bias" title="Realized over forecast tracking error, by model" sub="Bias statistic: realized over forecast standard deviation of active return. Filled: mean over markets with 95% interval; open: every portfolio pooled" height={200} views={[{ values: [], draw: bias(rows, d.band), describe: "The bias statistic of each risk model with its 95% interval over markets, against the band a correct forecast falls in." }]}>
-      <Fragment slot="source">The shaded band is where a correct forecast's statistic falls for <N v={pct(s.readings.level, 0)} /> of portfolios.</Fragment>
+    <Figure id="bias" title="Realized over forecast tracking error, by model" sub="Filled: the mean portfolio (the bias statistic). Open: all portfolios pooled. Both are means over markets with 95% intervals; the line is the control" height={230} views={[{ values: [], draw: bias(rows, control.mean), describe: "Realized over forecast tracking error of each risk model, for the mean portfolio and pooled, with 95% intervals over markets, against the generator's own covariance." }]}>
+      <Fragment slot="source">Right of the line a model forecasts too little risk; left of it, too much.</Fragment>
     </Figure>
 
     <h2>Reading</h2>
     <p>
-      The generator's own covariance is the control: it is right by construction, so its statistic shows what sampling alone does. The fundamental
-      model's mean is <N v={num(fund.mean, 2)} /> (<N v={ends(fund, 2, false)} />): above one, it forecasts too little risk; below, too much.
-      Shares of portfolios inside the band: {MODELS.map(([m], i) => <>{i > 0 ? (i === MODELS.length - 1 ? " and " : ", ") : ""}{LOWER[m]} <N v={pct(inside(m).mean, 0)} /></>)}.
+      The control reads <N v={num(control.mean, 2)} /> (<N v={ends(control, 2, false)} />). Less the control on the same markets, the mean portfolio's statistic
+      is {FITTED.map((m, i) => <>{i > 0 ? (i === FITTED.length - 1 ? " and " : ", ") : ""}<N v={numSigned(excess(m).mean, 3)} /> (<N v={ends(excess(m), 3)} />) for {LOWER[m]}</>)}.
+      Below zero, a model forecasts too much risk.
+    </p>
+    <p>
+      Pooled, which gives the loosely tracking portfolios more weight, the same differences are {FITTED.map((m, i) => <>{i > 0 ? (i === FITTED.length - 1 ? " and " : ", ") : ""}<N v={numSigned(excessPooled(m).mean, 3)} /> (<N v={ends(excessPooled(m), 3)} />)</>)}.
+    </p>
+    <p>
+      One portfolio's statistic is far noisier than these means: over <N v={int(p.eval_ahead)} /> days a right forecast gives between <N v={num(lo, 2)} /> and <N v={num(hi, 2)} /> for <N v={pct(s.readings.level, 0)} /> of
+      portfolios. Shares inside that band: {MODELS.map(([m], i) => <>{i > 0 ? (i === MODELS.length - 1 ? " and " : ", ") : ""}{LOWER[m]} <N v={pct(inside(m).mean, 0)} /></>)}.
     </p>
 
     <h2>With the model in the optimizer</h2>
@@ -78,10 +86,9 @@ const slow = (lw.mean ?? 0) > 3 * (truthCall.mean ?? Infinity);
     </div>
     {steered ? (
       <p>
-        On the portfolios the backtests held, Ledoit-Wolf's bias statistic is <N v={num(lwBias.mean, 2)} />: if anything it forecast a little
-        too much risk. Traded on, it forecast too little: realized tracking error came to <N v={num(lwLoop.mean, 2)} /> times the forecast. An
-        optimizer seeks out the portfolios whose risk its model understates, so a model's errors cost more once it is traded on than when it
-        only scores portfolios chosen by something else.
+        Traded on, Ledoit-Wolf forecast too little: realized tracking error came to <N v={num(lwLoop.mean, 2)} /> times the forecast. A plausible reason,
+        not tested here, is that an optimizer seeks out the portfolios whose risk its model understates, so a model's errors cost more once it is traded
+        on than when it only scores portfolios chosen by something else. Runs on <N v={plural(p.risk_seeds.length, "market")} /> can show a model this far off, not rank close ones.
       </p>
     ) : null}
     <p>

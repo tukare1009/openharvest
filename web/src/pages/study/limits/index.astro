@@ -35,10 +35,10 @@ const growth = cal["index_growth"]?.mean ?? null;
 
     <h2>What the real-data run adds, and what could overturn each result</h2>
     <ul>
-      <li><b>Tax alpha.</b> Real paths, with crashes early in some start dates and late in others. A small advantage after liquidation could turn negative on paths with few losses; the start-date spread will widen.</li>
+      <li><b>Tax alpha.</b> Real paths, with crashes early in some start dates and late in others. What the accounts hold will no longer be chance alone: momentum and reversal can help or hurt a harvester, and the start-date spread will widen.</li>
       <li><b>Decay.</b> Real dispersion between stocks. If dispersion is wider than the generator's, harvesting fades more slowly.</li>
       <li><b>Name cap.</b> Real factor structure. Concentrated portfolios carry style bets the synthetic factors do not have, so tracking error at a low cap could be higher.</li>
-      <li><b>Onboarding.</b> Real legacy portfolios hold winners: the embedded gains that make the frontier bend. The synthetic legacy may hold too little gain to show it.</li>
+      <li><b>Onboarding.</b> Real legacy portfolios mostly hold winners, with larger gains to defer. Many of the synthetic ones stood at a loss.</li>
       <li><b>Risk models.</b> A moving covariance. The fitted models will do worse; the question is by how much, and which degrades least.</li>
       <li><b>Survivorship.</b> The current price store holds today's survivors only, so its exits are missing. Until full histories are in, any real-data figure overstates the smoothness of the index and understates forced realizations. Pages built from such runs carry an evidence caveat at the top.</li>
     </ul>

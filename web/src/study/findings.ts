@@ -22,11 +22,13 @@ export function taxAlpha(s: Site): Finding {
     case "positive":
       return ["Harvesting added ", n(num(h1.mean, 0)), ` bp a year after tax, even ${tail}`];
     case "negative": {
-      // Say why when the tax part is a gain: trading and cash cost more.
-      const taxPart = rowIv(pick(s.results.tax_alpha.data.summary.tax_part ?? [], { strategy: "tax_aware", baseline: "no_harvest", convention: "netted" }));
-      const preTax = rowIv(pick(s.results.tax_alpha.data.summary.pre_tax ?? [], { strategy: "tax_aware", baseline: "no_harvest", convention: "netted" }));
-      if (verdict(taxPart) === "positive" && verdict(preTax) === "negative") {
-        return ["Harvesting cost ", n(abs0(h1.mean)), " bp a year after tax: it saved ", n(num(taxPart.mean, 0)), " bp of tax and lost ", n(abs0(preTax.mean)), " bp before tax"];
+      // Where every stock has the same expected return, what was held is zero on
+      // average: say how much of the figure is left without it, and that the rest is chance.
+      const ta = { strategy: "tax_aware" };
+      const held = rowIv(pick(s.results.tax_alpha.data.split_versus?.held ?? [], ta));
+      const adjusted = rowIv(pick(s.results.tax_alpha.data.split_versus?.adjusted ?? [], ta));
+      if (s.market === "synthetic" && verdict(held, 0) === "zero" && held.mean !== null && held.mean < 0 && adjusted.hi !== null && adjusted.hi < 0) {
+        return ["Harvesting trailed by ", n(abs0(h1.mean)), " bp a year after tax; without what looks like chance, by ", n(abs0(adjusted.mean)), " bp"];
       }
       return [`Harvesting cost `, n(abs0(h1.mean)), ` bp a year after tax, ${tail}`];
     }
@@ -71,28 +73,25 @@ export function onboarding(s: Site): Finding {
   return ["A gradual move cuts first-year tracking error from ", n(num(keepTe.mean, 0)), " bp, keeping the legacy portfolio, to ", n(num(te.mean, 0)), " bp"];
 }
 
-const MODEL: Record<string, string> = { truth: "the generator's own covariance", fundamental: "the fundamental model", pca: "principal components", ledoit_wolf: "Ledoit-Wolf" };
+const MODEL: Record<string, string> = { fundamental: "the fundamental model", pca: "principal components", ledoit_wolf: "Ledoit-Wolf" };
+
+/** How far the fitted models sit from the control on held portfolios: the largest gap, as a share. */
+export function worstGap(s: Site): number | null {
+  const gaps = s.results.risk_accuracy.data.excess.map((r) => rowIv(r).mean).filter((v): v is number => v !== null);
+  return gaps.length > 0 ? Math.max(...gaps.map(Math.abs)) : null;
+}
 
 export function riskModels(s: Site): Finding {
   const d = s.results.risk_accuracy.data;
-  const [lo, hi] = d.band;
-  const fitted = ["fundamental", "pca", "ledoit_wolf"];
-  const inside = fitted.filter((m) => {
-    const b = rowIv(pick(d.bias, { model: m }));
-    return b.mean !== null && b.mean >= lo && b.mean <= hi;
-  });
+  const gap = worstGap(s);
+  const lead: Finding = ["On portfolios already held, the fitted risk models forecast tracking error within ", n(pct(gap, 0)), " of the control"];
   // Trading on a model is a harder test: the optimizer leans on its errors.
-  const worst = fitted
+  const worst = ["fundamental", "pca", "ledoit_wolf"]
     .map((m) => ({ m, r: rowIv(pick(d.loop["ratio"] ?? [], { risk: m })) }))
     .filter(({ r }) => r.lo !== null && r.lo > 1.1)
     .sort((a, b) => (b.r.mean ?? 0) - (a.r.mean ?? 0))[0];
-  if (inside.length === fitted.length && worst) {
-    return ["All three fitted risk models forecast held portfolios about right; trading on ", MODEL[worst.m] ?? worst.m, ", the optimizer ran ", n(pct((worst.r.mean ?? 1) - 1, 0)), " more tracking error than it forecast"];
-  }
-  if (inside.length === fitted.length) return ["All three fitted risk models forecast tracking error about right on these markets"];
-  if (inside.length === 0) return ["None of the three fitted risk models forecasts tracking error within the band a right forecast falls in"];
-  const named = inside.map((m) => MODEL[m] ?? m).join(" and ");
-  return [`Of the three fitted risk models, only ${named} forecast${inside.length === 1 ? "s" : ""} tracking error within the band a right forecast falls in`];
+  if (!worst) return lead;
+  return [...lead, "; trading on ", MODEL[worst.m] ?? worst.m, ", the optimizer ran ", n(pct((worst.r.mean ?? 1) - 1, 0)), " more than it forecast"];
 }
 
 export function sensitivity(s: Site): Finding {

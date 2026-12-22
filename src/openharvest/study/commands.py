@@ -5,14 +5,16 @@
     python -m openharvest.study tax-alpha --preset full --folder data/study/full
     python -m openharvest.study doc --preset full --folder data/study/full [--check]
     python -m openharvest.study site --preset full --folder data/study/full --out web/.study
+    python -m openharvest.study verify --preset full --folder data/study/full
 
 ``build`` runs (or resumes) every run of the preset, then every figure, then
 writes the site data. The same command on a finished folder only rebuilds the
 figures. One figure: its own command (``calibration``, ``tax-alpha``,
-``decay``, `
-ame-cap``, ``onboarding``, ``risk-accuracy``, ``sensitivity``),
+``decay``, ``name-cap``, ``onboarding``, ``risk-accuracy``, ``sensitivity``),
 which reads finished runs only and writes ``results/<name>/`` with a manifest
-listing every run id it used.
+listing every run id it used. ``verify`` builds every figure again from the
+runs, in memory, and compares it with ``results/``; ``doc --check`` compares
+the write-up with ``results/`` only.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from .catalog import Incomplete
 from .runner import StudyError, run_study
 
 FIGURES = tuple(results.BUILDERS)
-EXTRA = ("build", "custom", "doc", "site")
+EXTRA = ("build", "custom", "doc", "site", "verify")
 
 
 def handles(command: str) -> bool:
@@ -62,6 +64,7 @@ def _help(name: str) -> str:
         "build": "run or resume every run of a preset, then every figure and the site data",
         "custom": "run or resume the custom runs (results 4 and 5b)",
         "doc": "write the generated parts of docs/study.md (or --check them)",
+        "verify": "rebuild every figure from the runs and compare it with results/",
         "site": "write the study site's data from the figures",
     }.get(name, f"build the {name} figure and table from finished runs")
 
@@ -101,12 +104,21 @@ def main(args: argparse.Namespace) -> int:
                 )
                 return 1
             return 0
+        if args.command == "verify":
+            wrong = results.verify_results(folder, preset, workers=args.workers)
+            if wrong:
+                print(
+                    "results/ is not what the runs give:\n  " + "\n  ".join(wrong), file=sys.stderr
+                )
+                return 1
+            print(f"{len(FIGURES)} figures rebuilt from the runs match {folder / 'results'}")
+            return 0
         if args.command == "site":
             out = report.export_site(folder, preset, Path(args.out or "web/.study"))
             print(f"site data -> {out}")
             return 0
         return _build(args, preset, folder, command)
-    except (StudyError, Incomplete) as err:
+    except (StudyError, Incomplete, results.Mismatch) as err:
         print(str(err), file=sys.stderr)
         return 2
 

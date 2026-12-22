@@ -13,6 +13,8 @@ const s = site();
 const p = s.design.preset;
 const h1 = rowIv(pick(s.results.tax_alpha.data.summary.a_post, { strategy: "tax_aware", baseline: "no_harvest", convention: "netted" }));
 const unl = rowIv(pick(s.results.tax_alpha.data.summary.a_post, { strategy: "tax_aware", baseline: "no_harvest", convention: "unlimited" }));
+const adj = rowIv(pick(s.results.tax_alpha.data.split_versus.adjusted, { strategy: "tax_aware" }));
+const held = rowIv(pick(s.results.tax_alpha.data.split_versus.held, { strategy: "tax_aware" }));
 const runs = s.design.runner_runs + s.design.onboarding_runs + s.design.risk_runs;
 const results = PAGES.filter((x) => x.result !== null);
 ---
@@ -23,9 +25,16 @@ const results = PAGES.filter((x) => x.result !== null);
     <p class="standfirst">
       Owning the stocks of an index directly lets an investor sell the losers for their tax losses. On <N v={int(p.seeds.length)} /> simulated markets,
       harvesting changed the after-tax return by <N v={bp(h1.mean, 1)} /> a year (95% interval <N v={ends(h1, 1)} />), counting the tax on selling everything at the end,
-      when losses offset only the account's own gains. If every loss could be used at once, the figure would be <N v={bp(unl.mean, 1)} />{" "}
+      when losses offset only the account's own gains. With unlimited gains elsewhere for every loss to offset, the figure would be <N v={bp(unl.mean, 1)} />{" "}
       (<N v={ends(unl, 1)} />): an upper bound.
     </p>
+    {s.market === "synthetic" ? (
+      <p>
+        That first figure is the study's one primary result, and part of it is chance. Every stock here has the same expected return, so what the two accounts held
+        should make no difference on average; it happened to move the figure by <N v={bp(held.mean, 1)} /> (<N v={ends(held, 1)} />). Without it the figure is{" "}
+        <N v={bp(adj.mean, 1)} /> (<N v={ends(adj, 1)} />), an estimate made after the data were seen. The other results are descriptive.
+      </p>
+    ) : null}
     <p>
       The markets are drawn by the project's generator, so these numbers describe the method on a known world, not real markets. The same commands
       will run on real prices when the data allow, and each page will rebuild from the new runs. In all, <N v={int(runs)} /> backtests, most of

@@ -23,6 +23,11 @@ const narrow = (w: number) => w <= NARROW + 40;
 const signedTick = (x: number) => (x === 0 ? "0" : numSigned(x, 0));
 const plainTick = (x: number) => int(x);
 
+/** A value axis's title: the unit, above the axis. */
+const unit = (label: string) => ({ label, labelAnchor: "top" as const, labelArrow: "none" as const });
+/** Room above the plot for that title. */
+const TOP = 26;
+
 export interface Labeled {
   key: string;
   label: string;
@@ -68,10 +73,11 @@ export function byStart(rows: StartRow[], height: number): (plot: Plot, width: n
     const domain = around(all);
     const [yPost, yPre] = last ? spread([last.post.mean, last.pre.mean], domain, height) : [null, null];
     return {
+      marginTop: TOP,
       marginLeft: 40,
       marginRight: small ? 64 : 128,
       x: { type: "point", domain: labels, padding: 0.4, label: null, tickFormat: (d: string, i: number) => (small && i % 2 ? "" : d) },
-      y: { domain, label: null, tickFormat: signedTick, ticks: 5 },
+      y: { domain, ...unit("Advantage, bp a year"), tickFormat: signedTick, ticks: 5 },
       marks: [
         Plot.gridY({ ...GRID, ticks: 5 }),
         Plot.ruleY([0], ZERO),
@@ -105,11 +111,12 @@ export function parts(rows: Part[]): (plot: Plot, width: number) => Options {
     const small = narrow(width);
     const all = rows.flatMap((r) => [r.iv.lo, r.iv.hi, r.iv.mean]);
     return {
-      marginLeft: small ? 104 : 188,
+      marginLeft: small ? 104 : 204,
       marginRight: 48,
-      height: 34 * rows.length + 32,
+      marginBottom: 40,
+      height: 34 * rows.length + 48,
       y: { type: "band", domain: rows.map((r) => r.name), label: null, padding: 0.3, tickFormat: (n: string) => (small ? (rows.find((r) => r.name === n)?.short ?? n) : n) },
-      x: { domain: around(all), label: null, tickFormat: signedTick, ticks: small ? 3 : 6 },
+      x: { domain: around(all), label: "bp a year", labelAnchor: "right", labelArrow: "none", labelOffset: 36, tickFormat: signedTick, ticks: small ? 3 : 6 },
       marks: [
         Plot.gridX({ ...GRID, ticks: small ? 3 : 6 }),
         Plot.ruleX([0], ZERO),
@@ -143,10 +150,11 @@ export function decay(curves: Curve[], lumpYear: number | null, height: number):
     const ys = spread(ends0.map((c) => c.end?.iv.mean ?? null), domain, height);
     const ends = ends0.map((c, i) => ({ ...c, y: ys[i] ?? null, x: c.end?.year ?? 0 }));
     return {
+      marginTop: TOP,
       marginLeft: 40,
       marginRight: small ? 76 : 120,
       x: { domain: [years[0] ?? 1, years[years.length - 1] ?? 1], label: null, ticks: years.filter((y, i) => !small || i % 2 === 0), tickFormat: (y: number) => `Year ${y}` },
-      y: { domain, label: null, tickFormat: (x: number) => num(100 * x, domain[1] - domain[0] > 0.05 ? 0 : 1), ticks: 5 },
+      y: { domain, ...unit("Losses, % of the account"), tickFormat: (x: number) => num(100 * x, domain[1] - domain[0] > 0.05 ? 0 : 1), ticks: 5 },
       marks: [
         Plot.gridY({ ...GRID, ticks: 5 }),
         Plot.ruleY([0], ZERO),
@@ -179,10 +187,12 @@ export function capTe(rows: CapRow[], full: number, height: number): (plot: Plot
     const domain: [number, number] = [0, hi * 1.1];
     const [yR, yF] = last ? spread([last.realized.mean, last.forecast.mean], domain, height) : [null, null];
     return {
+      marginTop: TOP,
+      marginBottom: 42,
       marginLeft: 44,
       marginRight: small ? 64 : 100,
-      x: { type: "log", domain: [Math.min(...rows.map((r) => r.cap)) * 0.8, full * 1.2], label: null, ticks: rows.map((r) => r.cap), tickFormat: (x: number) => (x === full ? (small ? int(x) : `${int(x)} (all)`) : int(x)) },
-      y: { domain, label: null, tickFormat: plainTick, ticks: 5 },
+      x: { type: "log", domain: [Math.min(...rows.map((r) => r.cap)) * 0.8, full * 1.2], label: "Most names held, log scale", labelAnchor: "right", labelArrow: "none", labelOffset: 38, ticks: rows.map((r) => r.cap), tickFormat: (x: number) => (x === full ? (small ? int(x) : `${int(x)} (all)`) : int(x)) },
+      y: { domain, ...unit("Tracking error, bp a year"), tickFormat: plainTick, ticks: 5 },
       marks: [
         Plot.gridY({ ...GRID, ticks: 5 }),
         Plot.ruleY([0], ZERO),
@@ -207,11 +217,13 @@ export function capAlpha(rows: { cap: number; iv: Interval }[], full: number): (
   return (Plot, width) => {
     const small = narrow(width);
     return {
-      height: 200,
+      height: 230,
+      marginTop: TOP,
+      marginBottom: 42,
       marginLeft: 44,
       marginRight: small ? 64 : 100,
-      x: { type: "log", domain: [Math.min(...rows.map((r) => r.cap)) * 0.8, full * 1.2], label: null, ticks: rows.map((r) => r.cap), tickFormat: (x: number) => (x === full ? (small ? int(x) : `${int(x)} (all)`) : int(x)) },
-      y: { domain: around(rows.flatMap((r) => [r.iv.lo, r.iv.hi])), label: null, tickFormat: signedTick, ticks: 4 },
+      x: { type: "log", domain: [Math.min(...rows.map((r) => r.cap)) * 0.8, full * 1.2], label: "Most names held, log scale", labelAnchor: "right", labelArrow: "none", labelOffset: 38, ticks: rows.map((r) => r.cap), tickFormat: (x: number) => (x === full ? (small ? int(x) : `${int(x)} (all)`) : int(x)) },
+      y: { domain: around(rows.flatMap((r) => [r.iv.lo, r.iv.hi])), ...unit("Advantage, bp a year"), tickFormat: signedTick, ticks: 4 },
       marks: [
         Plot.gridY({ ...GRID, ticks: 4 }),
         Plot.ruleY([0], ZERO),
@@ -249,12 +261,13 @@ export function frontier(points: FrontierPoint[]): (plot: Plot, width: number) =
     const yDomain: [number, number] = [Math.min(...ys) * 0.7, Math.max(...ys) * 1.4];
     const logTicks = [1, 3, 10, 30, 100, 300, 1000, 3000, 10000].filter((v) => v >= yDomain[0] && v <= yDomain[1]);
     return {
-      height: small ? 300 : 340,
+      height: small ? 318 : 358,
+      marginTop: TOP,
       marginLeft: 48,
       marginRight: small ? 24 : 40,
       marginBottom: 36,
-      x: { domain: [xlo - pad, xhi + pad], label: small ? "Tax, % of value" : "Tax on the sales, % of the account", labelAnchor: "right", labelOffset: 32, tickFormat: (x: number) => num(x, xhi - xlo > 5 ? 0 : 1), ticks: small ? 4 : 6 },
-      y: { type: "log", domain: yDomain, label: null, tickFormat: plainTick, ticks: logTicks },
+      x: { domain: [xlo - pad, xhi + pad], label: small ? "Tax, % of value" : "Tax on the sales, % of the account", labelAnchor: "right", labelArrow: "none", labelOffset: 32, tickFormat: (x: number) => num(x, xhi - xlo > 5 ? 0 : 1), ticks: small ? 4 : 6 },
+      y: { type: "log", domain: yDomain, ...unit("Tracking error, bp a year, log scale"), tickFormat: plainTick, ticks: logTicks },
       marks: [
         Plot.gridY(logTicks, GRID),
         Plot.ruleX([0], ZERO),
@@ -262,7 +275,8 @@ export function frontier(points: FrontierPoint[]): (plot: Plot, width: number) =
         Plot.ruleY(points, { y: (p: FrontierPoint) => p.te.mean, x1: (p: FrontierPoint) => p.tax.lo, x2: (p: FrontierPoint) => p.tax.hi, stroke: colour, strokeOpacity: 0.6 }),
         Plot.ruleX(points.filter((p) => (p.te.lo ?? 0) > 0), { x: (p: FrontierPoint) => p.tax.mean, y1: (p: FrontierPoint) => p.te.lo, y2: (p: FrontierPoint) => p.te.hi, stroke: colour, strokeOpacity: 0.6 }),
         Plot.dot(points, { x: (p: FrontierPoint) => p.tax.mean, y: (p: FrontierPoint) => p.te.mean, r: 3.4, fill: colour }),
-        Plot.text(ends, { x: (p: FrontierPoint) => p.tax.mean, y: (p: FrontierPoint) => p.te.mean, text: "label", textAnchor: "end", dx: -8, dy: -9, ...MUTED, fill: C1 }),
+        // The curve falls to the right: below and left of a point is clear of it and of its intervals.
+        Plot.text(ends, { x: (p: FrontierPoint) => p.tax.mean, y: (p: FrontierPoint) => p.te.mean, text: "label", textAnchor: "end", dx: -8, dy: 12, ...MUTED, fill: C1 }),
         Plot.text(named, { x: (p: FrontierPoint) => p.tax.mean, y: (p: FrontierPoint) => p.te.mean, text: "label", textAnchor: "start", dx: 8, dy: -9, ...TEXT, fill: colour }),
       ],
     } as Options;
@@ -277,26 +291,28 @@ export interface ModelRow {
   ratio: Interval;
 }
 
-/** The bias statistic by model, against the band a right forecast falls in. */
-export function bias(rows: ModelRow[], band: [number, number]): (plot: Plot, width: number) => Options {
+/** The bias statistic by model with its interval, and the same pooled; the control's mean is the reference. */
+export function bias(rows: ModelRow[], control: number | null): (plot: Plot, width: number) => Options {
   return (Plot, width) => {
     const small = narrow(width);
-    const vals = rows.flatMap((r) => [r.bias.lo, r.bias.hi, r.ratio.mean]).filter((v): v is number => v !== null);
-    const lo = Math.min(band[0], ...vals);
-    const hi = Math.max(band[1], ...vals);
+    const vals = rows.flatMap((r) => [r.bias.lo, r.bias.hi, r.bias.mean, r.ratio.lo, r.ratio.hi, r.ratio.mean]).filter((v): v is number => v !== null);
+    const lo = Math.min(1, ...vals);
+    const hi = Math.max(1, ...vals);
     const pad = (hi - lo) * 0.08;
     return {
-      height: 40 * rows.length + 40,
-      marginLeft: small ? 120 : 172,
+      height: 44 * rows.length + 54,
+      marginBottom: 40,
+      marginLeft: small ? 138 : 172,
       marginRight: 20,
       y: { type: "band", domain: rows.map((r) => r.name), label: null, padding: 0.3 },
-      x: { domain: [lo - pad, hi + pad], label: null, tickFormat: (x: number) => num(x, 2), ticks: small ? 4 : 6 },
+      x: { domain: [lo - pad, hi + pad], label: "Realized over forecast", labelAnchor: "right", labelArrow: "none", labelOffset: 36, tickFormat: (x: number) => num(x, 2), ticks: small ? 4 : 6 },
       marks: [
-        Plot.rectX([band], { x1: (b: [number, number]) => b[0], x2: (b: [number, number]) => b[1], fill: "var(--sunken)" }),
-        Plot.ruleX([1], ZERO),
-        Plot.ruleY(rows, { y: "name", x1: (r: ModelRow) => r.bias.lo, x2: (r: ModelRow) => r.bias.hi, stroke: C1, strokeWidth: 1.5 }),
-        Plot.dot(rows, { y: "name", x: (r: ModelRow) => r.bias.mean, r: 3.5, fill: C1 }),
-        Plot.dot(rows, { y: "name", x: (r: ModelRow) => r.ratio.mean, r: 3.5, stroke: C2, strokeWidth: 1.5, fill: "var(--ground)", dy: 0 }),
+        Plot.gridX({ ...GRID, ticks: small ? 4 : 6 }),
+        ...(control !== null ? [Plot.ruleX([control], ZERO)] : []),
+        Plot.ruleY(rows, { y: "name", x1: (r: ModelRow) => r.bias.lo, x2: (r: ModelRow) => r.bias.hi, stroke: C1, strokeWidth: 1.5, dy: -6 }),
+        Plot.dot(rows, { y: "name", x: (r: ModelRow) => r.bias.mean, r: 3.5, fill: C1, dy: -6 }),
+        Plot.ruleY(rows, { y: "name", x1: (r: ModelRow) => r.ratio.lo, x2: (r: ModelRow) => r.ratio.hi, stroke: C2, strokeWidth: 1.5, dy: 6 }),
+        Plot.dot(rows, { y: "name", x: (r: ModelRow) => r.ratio.mean, r: 3.5, stroke: C2, strokeWidth: 1.5, fill: "var(--ground)", dy: 6 }),
       ],
     } as Options;
   };
@@ -308,11 +324,12 @@ export interface CostSeries {
   key: string;
   label: string;
   colour: string;
-  rows: { cost: string; iv: Interval }[];
+  /** Cost in bp. */
+  rows: { cost: number; iv: Interval }[];
 }
 
-/** After-tax advantage at each trading cost, one line per strategy. */
-export function costs(series: CostSeries[], order: string[], height: number): (plot: Plot, width: number) => Options {
+/** After-tax advantage against trading cost, on a true scale, one line per strategy. */
+export function costs(series: CostSeries[], order: number[], height: number): (plot: Plot, width: number) => Options {
   return (Plot, width) => {
     const small = narrow(width);
     const flat = series.flatMap((s, i) => s.rows.map((r) => ({ ...r.iv, key: s.key, colour: s.colour, cost: r.cost, i })));
@@ -322,10 +339,12 @@ export function costs(series: CostSeries[], order: string[], height: number): (p
     const ys = spread(ends.map((e) => e?.mean ?? null), domain, height);
     const labels = series.map((s, i) => ({ cost: ends[i]?.cost, y: ys[i], label: s.label, colour: s.colour, i })).filter((l) => l.cost !== undefined && l.y !== null);
     return {
+      marginTop: TOP,
+      marginBottom: 42,
       marginLeft: 44,
       marginRight: small ? 92 : 120,
-      x: { type: "point", domain: order, padding: 0.3, label: null },
-      y: { domain, label: null, tickFormat: signedTick, ticks: 5 },
+      x: { domain: [Math.min(...order), Math.max(...order)], inset: 14, ticks: order, tickFormat: (x: number) => (x === 0 ? "none" : num(x, 0)), label: "Trading cost, bp of each trade", labelAnchor: "right", labelArrow: "none", labelOffset: 38 },
+      y: { domain, ...unit("Advantage, bp a year"), tickFormat: signedTick, ticks: 5 },
       marks: [
         Plot.gridY({ ...GRID, ticks: 5 }),
         Plot.ruleY([0], ZERO),
